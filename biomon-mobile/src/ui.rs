@@ -2,620 +2,684 @@ use crate::app::{AppMode, BiomonApp, QuadrantId, Screen};
 use crate::calc;
 use crate::icons;
 use crate::net::ConnectionState;
+use crate::theme::{
+    self, ACCENT_CYAN, BG_CANVAS, BG_ELEVATED, BG_PANEL, BORDER_FOCUS, BORDER_SUBTLE, CycleMode,
+    STATUS_CRITICAL, STATUS_NOMINAL, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, TelemetryStatus,
+    cycle_mode_color, elevated_card_frame, hero_metric, section_header, status_badge,
+    sub_metric_grid, telemetry_panel_frame, telemetry_range_bar,
+};
 use crate::ui_components::{self, CardTheme, palette};
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontFamily, FontId, Pos2, Rect, Sense, Stroke, StrokeKind,
-    Vec2, epaint::Shadow,
+    self, Align, Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Id, Layout, Margin,
+    Order, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
 };
 
-// Re-export mandated palette constants
+// Re-export legacy palette aliases mapped to EVA Visor High-Contrast tokens
 pub use palette::{
     BG_ACTIVE, BG_HOVER, BG_PRIMARY, INK_PRIMARY, OUTLINE_ALERT, OUTLINE_INPUT, OUTLINE_VIEW,
 };
 
-const BORDER_NOMINAL: f32 = 5.0;
-const BORDER_ALERT: f32 = 7.0;
+const CENTER_HUB_DIAMETER: f32 = 84.0;
+const CENTER_HUB_RADIUS: f32 = CENTER_HUB_DIAMETER * 0.5;
+const CENTER_HUB_CUTOUT_RING: f32 = 5.0;
+const CENTER_CORNER_CLEARANCE: f32 = 40.0;
 
 pub fn apply_mandated_visuals(ctx: &egui::Context) {
-    let mut visuals = egui::Visuals::light();
-    visuals.dark_mode = false;
-    visuals.panel_fill = BG_PRIMARY;
-    visuals.window_fill = BG_PRIMARY;
-    visuals.extreme_bg_color = BG_PRIMARY;
-    visuals.faint_bg_color = Color32::from_rgb(232, 232, 218);
-    visuals.override_text_color = Some(INK_PRIMARY);
-    visuals.window_shadow = Shadow::NONE;
-    visuals.popup_shadow = Shadow::NONE;
-    visuals.window_stroke = Stroke::new(BORDER_NOMINAL, INK_PRIMARY);
-
-    visuals.widgets.noninteractive.bg_fill = BG_PRIMARY;
-    visuals.widgets.noninteractive.weak_bg_fill = BG_PRIMARY;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(BORDER_NOMINAL, OUTLINE_VIEW);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(2.0, INK_PRIMARY);
-
-    visuals.widgets.inactive.bg_fill = BG_PRIMARY;
-    visuals.widgets.inactive.weak_bg_fill = BG_PRIMARY;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(BORDER_NOMINAL, OUTLINE_VIEW);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(2.0, INK_PRIMARY);
-
-    visuals.widgets.hovered.bg_fill = BG_HOVER;
-    visuals.widgets.hovered.weak_bg_fill = BG_HOVER;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(BORDER_NOMINAL, OUTLINE_INPUT);
-    visuals.widgets.hovered.fg_stroke = Stroke::new(2.5, INK_PRIMARY);
-
-    visuals.widgets.active.bg_fill = BG_ACTIVE;
-    visuals.widgets.active.weak_bg_fill = BG_ACTIVE;
-    visuals.widgets.active.bg_stroke = Stroke::new(BORDER_NOMINAL, OUTLINE_INPUT);
-    visuals.widgets.active.fg_stroke = Stroke::new(2.5, INK_PRIMARY);
-
-    ctx.set_visuals(visuals);
+    theme::apply_theme(ctx);
 }
 
 pub fn render(ui: &mut egui::Ui, app: &mut BiomonApp) {
     ui.ctx().request_repaint();
 
+    // Compact Mobile Safe Budget:
+    // Outer viewport margin: Margin { left: 6, right: 6, top: 24, bottom: 6 }
+    // Quadrant gap: 6.0px (item_spacing = Vec2::splat(6.0))
+    let safe_margin = Margin {
+        left: 6,
+        right: 6,
+        top: 24,
+        bottom: 6,
+    };
+
     egui::CentralPanel::default()
-        .frame(egui::Frame::NONE.fill(BG_PRIMARY))
-        .show(ui, |ui| match app.screen {
-            Screen::MainHud => render_main_hud(ui, app),
-            Screen::Detail(quadrant) => render_detail_screen(ui, app, quadrant),
+        .frame(egui::Frame::NONE.fill(BG_CANVAS).inner_margin(safe_margin))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::splat(6.0);
+            render_top_telemetry_bar(ui, app);
+            match app.screen {
+                Screen::MainHud => render_main_hud(ui, app),
+                Screen::Detail(quadrant) => render_detail_screen(ui, app, quadrant),
+            }
         });
 }
 
-fn mode_outline_color(mode: AppMode) -> Color32 {
-    match mode {
-        AppMode::ViewMode => OUTLINE_VIEW,
-        AppMode::InputMode => OUTLINE_INPUT,
+/// Maps the current `BiomonApp` mode, screen, and alert state to its macro `CycleMode`
+/// and short high-contrast label for the center gloved-hand button.
+fn active_cycle_mode(app: &BiomonApp) -> (CycleMode, &'static str) {
+    let snap = &app.snapshot;
+    let any_alert =
+        snap.alerts.health_danger || snap.alerts.hazard_danger || snap.alerts.hub_danger;
+    match (app.mode, app.screen) {
+        (AppMode::InputMode, _) => (CycleMode::Input, "INPUT"),
+        (AppMode::ViewMode, _) if any_alert => (CycleMode::HazardAlert, "ALERT"),
+        (AppMode::ViewMode, Screen::Detail(QuadrantId::HealthAndSuit)) => {
+            (CycleMode::Vitals, "VITALS")
+        }
+        (
+            AppMode::ViewMode,
+            Screen::Detail(QuadrantId::HazardAndEnv | QuadrantId::CommsAndDisplay),
+        ) => (CycleMode::HazardAlert, "HAZARD"),
+        (AppMode::ViewMode, _) => (CycleMode::Overview, "VIEW"),
     }
 }
 
-fn quadrant_border(mode: AppMode, is_alert: bool, time_sec: f64) -> (Color32, f32) {
-    if is_alert {
-        let pulse = ((time_sec * 4.5).sin() * 0.5 + 0.5) as f32;
-        let width = BORDER_NOMINAL + (BORDER_ALERT - BORDER_NOMINAL) * pulse;
-        (OUTLINE_ALERT, width.max(BORDER_ALERT - 0.5))
+fn lerp_with_panel(mode_col: Color32, weight: f32) -> Color32 {
+    let t = weight.clamp(0.0, 1.0);
+    let mix = |a: u8, b: u8| -> u8 { (a as f32 * (1.0 - t) + b as f32 * t).round() as u8 };
+    Color32::from_rgb(
+        mix(BG_PANEL.r(), mode_col.r()),
+        mix(BG_PANEL.g(), mode_col.g()),
+        mix(BG_PANEL.b(), mode_col.b()),
+    )
+}
+
+/// Slim `30.0px` top status bar (zero cycle button inside the top bar):
+/// - Left: `ARES-1 • SOL 01 • 0.2G` in `TEXT_MUTED` / `TEXT_SECONDARY`
+/// - Right: `AST-01 • 14:46:29` + `6.0px` semantic status dot
+/// - Bottom Edge: Continuous `2.0px` full-width mode accent strip in `cycle_mode_color(mode)`
+fn render_top_telemetry_bar(ui: &mut egui::Ui, app: &mut BiomonApp) {
+    let bar_w = ui.available_width();
+    let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(bar_w, 30.0), Sense::hover());
+
+    let (cycle_mode, _) = active_cycle_mode(app);
+    let mode_color = cycle_mode_color(cycle_mode);
+
+    let painter = ui.painter();
+    painter.rect(
+        bar_rect,
+        CornerRadius::same(4),
+        BG_PANEL,
+        Stroke::new(1.0, BORDER_SUBTLE),
+        StrokeKind::Inside,
+    );
+
+    // Continuous 2.0px full-width bottom mode accent line
+    painter.line_segment(
+        [
+            Pos2::new(bar_rect.left() + 2.0, bar_rect.bottom() - 1.0),
+            Pos2::new(bar_rect.right() - 2.0, bar_rect.bottom() - 1.0),
+        ],
+        Stroke::new(2.0, mode_color),
+    );
+
+    let snap = &app.snapshot;
+    let cy = bar_rect.center().y - 1.0;
+    let left_x = bar_rect.left() + 10.0;
+
+    let left_label = format!(
+        "{}  •  SOL {:02}  •  {:.1}G",
+        snap.callsign.to_uppercase(),
+        snap.mission_day,
+        snap.g_load
+    );
+    painter.text(
+        Pos2::new(left_x, cy),
+        Align2::LEFT_CENTER,
+        left_label,
+        FontId::monospace(11.0),
+        TEXT_SECONDARY,
+    );
+
+    // Right: Link heartbeat & UTC timestamp with 6.0px semantic status dot
+    let online = snap.comms_state == ConnectionState::Online;
+    let link_status = if online {
+        TelemetryStatus::Nominal
+    } else if app.lan_client.is_manual_blackout() {
+        TelemetryStatus::Warning
     } else {
-        (mode_outline_color(mode), BORDER_NOMINAL)
-    }
+        TelemetryStatus::Critical
+    };
+    let utc_short = snap
+        .recorded_at_utc
+        .split('T')
+        .nth(1)
+        .unwrap_or(&snap.recorded_at_utc)
+        .trim_end_matches('Z');
+    let right_label = format!("{}  •  {}", snap.astronaut_id, utc_short);
+    let dot_pos = Pos2::new(bar_rect.right() - 12.0, cy);
+    painter.circle_filled(dot_pos, 3.0, link_status.color());
+    painter.text(
+        Pos2::new(dot_pos.x - 8.0, cy),
+        Align2::RIGHT_CENTER,
+        right_label,
+        FontId::monospace(11.0),
+        TEXT_MUTED,
+    );
 }
 
 fn render_main_hud(ui: &mut egui::Ui, app: &mut BiomonApp) {
-    let screen_rect = ui.max_rect();
-    let (_, response) = ui.allocate_exact_size(screen_rect.size(), Sense::click());
-    let painter = ui.painter_at(screen_rect);
-    let time_sec = ui.input(|i| i.time);
+    let avail = ui.available_rect_before_wrap();
+    let gap = 6.0;
+    let col_w = ((avail.width() - gap) * 0.5).max(120.0);
+    // Strict height budget: (available_height - 6.0) / 2.0
+    let row_h = ((avail.height() - gap) * 0.5).max(96.0);
 
-    painter.rect_filled(screen_rect, CornerRadius::ZERO, BG_PRIMARY);
-
-    let min_dim = screen_rect.width().min(screen_rect.height());
-    let center = screen_rect.center();
-    let circle_radius = (min_dim * 0.165).clamp(38.0, 140.0);
-
-    let outer_pad = (min_dim * 0.01).clamp(3.0, 8.0);
-    let gap = (min_dim * 0.012).clamp(4.0, 10.0);
-    let inner_rect = screen_rect.shrink(outer_pad);
-    let mid_x = inner_rect.center().x;
-    let mid_y = inner_rect.center().y;
-    let half_gap = gap * 0.5;
-
-    let tl_rect = Rect::from_min_max(
-        inner_rect.min,
-        Pos2::new(mid_x - half_gap, mid_y - half_gap),
+    let tl_rect = Rect::from_min_size(avail.min, Vec2::new(col_w, row_h));
+    let tr_rect = Rect::from_min_size(
+        Pos2::new(avail.min.x + col_w + gap, avail.min.y),
+        Vec2::new(col_w, row_h),
     );
-    let tr_rect = Rect::from_min_max(
-        Pos2::new(mid_x + half_gap, inner_rect.min.y),
-        Pos2::new(inner_rect.max.x, mid_y - half_gap),
+    let bl_rect = Rect::from_min_size(
+        Pos2::new(avail.min.x, avail.min.y + row_h + gap),
+        Vec2::new(col_w, row_h),
     );
-    let bl_rect = Rect::from_min_max(
-        Pos2::new(inner_rect.min.x, mid_y + half_gap),
-        Pos2::new(mid_x - half_gap, inner_rect.max.y),
-    );
-    let br_rect = Rect::from_min_max(
-        Pos2::new(mid_x + half_gap, mid_y + half_gap),
-        inner_rect.max,
+    let br_rect = Rect::from_min_size(
+        Pos2::new(avail.min.x + col_w + gap, avail.min.y + row_h + gap),
+        Vec2::new(col_w, row_h),
     );
 
-    let hover_pos = response.hover_pos();
-    let hover_in_circle = hover_pos.is_some_and(|p| p.distance(center) <= circle_radius);
-    let pointer_down = ui.input(|i| i.pointer.primary_down());
+    // Exact geometric center intersection of the 4 quadrants
+    let hub_center = Pos2::new(
+        avail.min.x + col_w + gap * 0.5,
+        avail.min.y + row_h + gap * 0.5,
+    );
+    let pointer_in_center_circle = ui.input(|i| {
+        i.pointer
+            .interact_pos()
+            .is_some_and(|p| p.distance(hub_center) <= CENTER_HUB_RADIUS + CENTER_HUB_CUTOUT_RING)
+    });
 
-    // CRITICAL HIT-TESTING RULE: Check pointer distance from center FIRST.
-    if response.clicked()
-        && let Some(click_pos) = response.interact_pointer_pos()
-    {
-        if click_pos.distance(center) <= circle_radius {
-            app.mode.toggle();
-        } else if tl_rect.contains(click_pos) {
-            app.screen = Screen::Detail(QuadrantId::HealthAndSuit);
-        } else if tr_rect.contains(click_pos) {
-            app.screen = Screen::Detail(QuadrantId::HubAndNav);
-        } else if bl_rect.contains(click_pos) {
-            app.screen = Screen::Detail(QuadrantId::CommsAndDisplay);
-        } else if br_rect.contains(click_pos) {
-            app.screen = Screen::Detail(QuadrantId::HazardAndEnv);
-        }
+    // Advance cursor past the 2x2 grid
+    ui.allocate_rect(avail, Sense::hover());
+
+    // Render all 4 quadrants using telemetry_panel_frame() and inner corner clearance
+    if render_quadrant_panel(
+        ui,
+        tl_rect,
+        "quad_tl_health",
+        pointer_in_center_circle,
+        |ui| {
+            render_health_quadrant(ui, app);
+        },
+    ) {
+        app.screen = Screen::Detail(QuadrantId::HealthAndSuit);
     }
 
+    if render_quadrant_panel(ui, tr_rect, "quad_tr_hub", pointer_in_center_circle, |ui| {
+        render_hub_quadrant(ui, app);
+    }) {
+        app.screen = Screen::Detail(QuadrantId::HubAndNav);
+    }
+
+    if render_quadrant_panel(
+        ui,
+        bl_rect,
+        "quad_bl_comms",
+        pointer_in_center_circle,
+        |ui| {
+            render_comms_quadrant(ui, app);
+        },
+    ) {
+        app.screen = Screen::Detail(QuadrantId::CommsAndDisplay);
+    }
+
+    if render_quadrant_panel(
+        ui,
+        br_rect,
+        "quad_br_hazard",
+        pointer_in_center_circle,
+        |ui| {
+            render_hazard_quadrant(ui, app);
+        },
+    ) {
+        app.screen = Screen::Detail(QuadrantId::HazardAndEnv);
+    }
+
+    // Gloved-hand Circular Center Cycle Button (`diameter: 84.0px`) at the exact center intersection
+    render_center_cycle_hub(ui.ctx(), app, hub_center);
+}
+
+fn render_center_cycle_hub(ctx: &egui::Context, app: &mut BiomonApp, center: Pos2) {
+    let (cycle_mode, mode_name) = active_cycle_mode(app);
+    let mode_color = cycle_mode_color(cycle_mode);
+    let total_r = CENTER_HUB_RADIUS + CENTER_HUB_CUTOUT_RING;
+    let overlay_origin = Pos2::new(center.x - total_r, center.y - total_r);
+
+    egui::Area::new(Id::unique("center_cycle_hub"))
+        .order(Order::Foreground)
+        .fixed_pos(overlay_origin)
+        .show(ctx, |ui| {
+            let (area_rect, _) = ui.allocate_exact_size(Vec2::splat(total_r * 2.0), Sense::hover());
+            let c = area_rect.center();
+            let hit_rect = Rect::from_center_size(c, Vec2::splat(CENTER_HUB_DIAMETER));
+            let resp = ui.interact(
+                hit_rect,
+                ui.make_persistent_id("center_cycle_hub_btn"),
+                Sense::click(),
+            );
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+
+            let painter = ui.painter();
+            // Outer 5.0px ring in BG_CANVAS (#060709) for crisp optical cutout across the 4 quadrant borders
+            painter.circle_filled(c, total_r, BG_CANVAS);
+
+            // Dark high-contrast interior (BG_PANEL tinted with 20% of the active mode color; 26% on hover)
+            let tint_weight = if resp.hovered() { 0.26 } else { 0.20 };
+            let interior_col = lerp_with_panel(mode_color, tint_weight);
+            painter.circle_filled(c, CENTER_HUB_RADIUS, interior_col);
+
+            // Bold 3.0px stroke in active cycle mode color
+            painter.circle_stroke(c, CENTER_HUB_RADIUS - 1.5, Stroke::new(3.0, mode_color));
+
+            // Two stacked centered lines inside the circle: "CYCLE" (10px TEXT_MUTED) + active mode name (14px bold)
+            painter.text(
+                Pos2::new(c.x, c.y - 9.0),
+                Align2::CENTER_CENTER,
+                "CYCLE",
+                FontId::proportional(10.0),
+                TEXT_MUTED,
+            );
+            painter.text(
+                Pos2::new(c.x, c.y + 8.0),
+                Align2::CENTER_CENTER,
+                mode_name,
+                FontId::monospace(14.0),
+                mode_color,
+            );
+
+            if resp.clicked() {
+                app.mode.toggle();
+            }
+        });
+}
+
+fn render_quadrant_panel(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    id_source: &'static str,
+    pointer_in_center_circle: bool,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) -> bool {
+    let resp = ui.interact(rect, ui.make_persistent_id(id_source), Sense::click());
+    if resp.hovered() && !pointer_in_center_circle {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    let mut frame = telemetry_panel_frame();
+    if resp.hovered() && !pointer_in_center_circle {
+        frame = frame.stroke(Stroke::new(1.0, BORDER_FOCUS));
+    }
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+        frame.show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.set_min_size(ui.available_size());
+            add_contents(ui);
+        });
+    });
+
+    resp.clicked() && !pointer_in_center_circle
+}
+
+// 1. TOP-LEFT QUADRANT: HEALTH & SUIT (Inner corner = bottom-right -> reserve right clearance on bottom bar)
+fn render_health_quadrant(ui: &mut egui::Ui, app: &BiomonApp) {
     let snap = &app.snapshot;
-    let q_h = tl_rect.height();
-    let q_w = tl_rect.width();
-    let pad_x = (q_w * 0.048).clamp(8.0, 24.0);
-    let pad_y = (q_h * 0.055).clamp(6.0, 18.0);
-    let title_sz = (q_h * 0.11).min(q_w * 0.082).clamp(11.0, 32.0);
-    let hero_sz = (q_h * 0.21).min(q_w * 0.145).clamp(15.0, 56.0);
-    let sub_sz = (q_h * 0.088).min(q_w * 0.058).clamp(9.0, 26.0);
-    let icon_r = (title_sz * 0.56).clamp(7.0, 20.0);
-
-    // -------------------------------------------------------------------------
-    // 1. TOP-LEFT: HEALTH & SUIT
-    // -------------------------------------------------------------------------
-    let health_alert = snap.alerts.health_danger;
-    let (tl_border, tl_stroke_w) = quadrant_border(app.mode, health_alert, time_sec);
-    let tl_hovered = !hover_in_circle && hover_pos.is_some_and(|p| tl_rect.contains(p));
-    let tl_fill = panel_fill(tl_hovered, tl_hovered && pointer_down);
-    draw_panel_box(&painter, tl_rect, tl_fill, tl_border, tl_stroke_w);
-
-    let health_ink = if health_alert {
-        OUTLINE_ALERT
+    let health_status = if snap.alerts.health_danger {
+        TelemetryStatus::Critical
+    } else if snap.shock_index >= 0.85 {
+        TelemetryStatus::Warning
     } else {
-        INK_PRIMARY
+        TelemetryStatus::Nominal
     };
 
-    painter.text(
-        Pos2::new(tl_rect.min.x + pad_x, tl_rect.min.y + pad_y),
-        Align2::LEFT_TOP,
-        "HEALTH & SUIT",
-        FontId::new(title_sz, FontFamily::Proportional),
-        INK_PRIMARY,
-    );
-
-    let heart_y = tl_rect.min.y + pad_y + title_sz + (q_h * 0.13).clamp(12.0, 48.0);
-    let heart_r = (hero_sz * 0.36).clamp(7.0, 22.0);
-    let heart_center = Pos2::new(tl_rect.min.x + pad_x + heart_r, heart_y);
-    let bpm_u16 = snap.hr_bpm.round().clamp(30.0, 240.0) as u16;
-    icons::draw_heart_icon(
-        &painter,
-        heart_center,
-        heart_r,
-        health_ink,
-        bpm_u16,
-        time_sec,
-        true,
-    );
-    painter.text(
-        Pos2::new(heart_center.x + heart_r * 1.65, heart_center.y),
-        Align2::LEFT_CENTER,
-        format!("{:.0} BPM", snap.hr_bpm),
-        FontId::new(hero_sz, FontFamily::Monospace),
-        health_ink,
-    );
+    section_header(ui, "HEALTH & SUIT", health_status);
 
     let suit_p = snap.suit_pressure_kpa.unwrap_or(29.6);
-    let suit_ok = suit_p >= 25.0;
-    let row2_y = heart_y + hero_sz * 0.62 + (q_h * 0.04).clamp(4.0, 16.0);
-    painter.text(
-        Pos2::new(tl_rect.min.x + pad_x, row2_y),
-        Align2::LEFT_TOP,
-        format!(
-            "SBP {:.0} | SPO2 {:.0}% | {:.1}KPA",
-            snap.sbp_mmhg, snap.spo2_pct, suit_p
-        ),
-        FontId::new(sub_sz, FontFamily::Monospace),
-        INK_PRIMARY,
-    );
+    let suit_col = if suit_p >= 25.0 {
+        STATUS_NOMINAL
+    } else {
+        STATUS_CRITICAL
+    };
+    let co2_col = if snap.cabin_co2_ppm > 3000.0 {
+        STATUS_CRITICAL
+    } else {
+        STATUS_NOMINAL
+    };
 
-    let row3_y = row2_y + sub_sz * 1.45;
-    let drop_r = (sub_sz * 0.48).clamp(5.0, 14.0);
-    let droplet_c = Pos2::new(tl_rect.min.x + pad_x + drop_r, row3_y + sub_sz * 0.52);
-    icons::draw_droplet_icon(&painter, droplet_c, drop_r, INK_PRIMARY);
-    painter.text(
-        Pos2::new(droplet_c.x + drop_r * 1.5, row3_y),
-        Align2::LEFT_TOP,
-        format!(
-            "{:.0} ML/H | SI {:.2} {}",
-            snap.sweat_ml_per_sec * 3600.0,
-            snap.shock_index,
-            snap.orthostatic_risk
-        ),
-        FontId::new(sub_sz * 0.96, FontFamily::Monospace),
-        INK_PRIMARY,
-    );
-
-    // Safe HR corridor bar near bottom-left of TL quadrant (stopping left of center circle)
-    let (hr_lo, hr_hi) = calc::phase_hr_corridor(&snap.active_phase);
-    let corridor_w = (q_w - circle_radius - pad_x * 1.6).clamp(56.0, 360.0);
-    let corridor_h = (q_h * 0.068).clamp(10.0, 22.0);
-    let corridor_rect = Rect::from_min_size(
-        Pos2::new(tl_rect.min.x + pad_x, tl_rect.max.y - pad_y - corridor_h),
-        Vec2::new(corridor_w, corridor_h),
-    );
-    ui_components::paint_corridor_bar(
-        &painter,
-        corridor_rect,
-        snap.hr_bpm as f32,
-        hr_lo as f32,
-        hr_hi as f32,
-        if health_alert {
-            OUTLINE_ALERT
-        } else {
-            OUTLINE_VIEW
-        },
-    );
-
-    // 5-zone spacesuit schematic in top-right of Top-Left quadrant
-    let suit_zone_col = if suit_ok { OUTLINE_VIEW } else { OUTLINE_ALERT };
-    let suit_h = (q_h * 0.34).min(q_w * 0.24).clamp(38.0, 124.0);
-    let suit_w = suit_h * (110.0 / 130.0);
-    let suit_rect = Rect::from_min_size(
-        Pos2::new(tl_rect.max.x - suit_w - pad_x * 0.75, tl_rect.min.y + pad_y * 0.8),
-        Vec2::new(suit_w, suit_h),
-    );
-    ui_components::paint_suit_schematic(
-        &painter,
-        suit_rect,
-        [
-            INK_PRIMARY,
-            suit_zone_col,
-            if snap.cabin_co2_ppm > 3000.0 {
-                OUTLINE_ALERT
-            } else {
-                OUTLINE_VIEW
+    ui.horizontal(|ui| {
+        let left_w = (ui.available_width() - 40.0).max(80.0);
+        ui.allocate_ui_with_layout(
+            Vec2::new(left_w, 28.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                hero_metric(ui, &format!("{:.0}", snap.hr_bpm), "BPM", health_status);
             },
-            INK_PRIMARY,
-            suit_zone_col,
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui_components::suit_schematic(
+                ui,
+                28.0,
+                [TEXT_SECONDARY, suit_col, co2_col, TEXT_SECONDARY, suit_col],
+            );
+        });
+    });
+
+    let sbp_str = format!("{:.0} mmHg", snap.sbp_mmhg);
+    let spo2_str = format!("{:.0}%", snap.spo2_pct);
+    let press_str = format!("{:.1} kPa", suit_p);
+    sub_metric_grid(
+        ui,
+        &[
+            ("SBP", &sbp_str),
+            ("SPO2", &spo2_str),
+            ("SUIT PRESS", &press_str),
         ],
     );
 
-    // -------------------------------------------------------------------------
-    // 2. TOP-RIGHT: HUB & NAV
-    // -------------------------------------------------------------------------
-    let hub_alert = snap.alerts.hub_danger;
-    let (tr_border, tr_stroke_w) = quadrant_border(app.mode, hub_alert, time_sec);
-    let tr_hovered = !hover_in_circle && hover_pos.is_some_and(|p| tr_rect.contains(p));
-    let tr_fill = panel_fill(tr_hovered, tr_hovered && pointer_down);
-    draw_panel_box(&painter, tr_rect, tr_fill, tr_border, tr_stroke_w);
+    let sweat_str = format!("{:.0} mL/h", snap.sweat_ml_per_sec * 3600.0);
+    let si_str = format!("{:.2}", snap.shock_index);
+    let ortho_str = snap.orthostatic_risk;
+    let bottom_row_w = (ui.available_width() - CENTER_CORNER_CLEARANCE).max(120.0);
+    ui.allocate_ui(Vec2::new(bottom_row_w, 25.0), |ui| {
+        sub_metric_grid(
+            ui,
+            &[
+                ("SWEAT RATE", &sweat_str),
+                ("SHOCK IDX", &si_str),
+                ("ORTHO RISK", ortho_str),
+            ],
+        );
+    });
 
-    let tr_right = tr_rect.max.x - pad_x;
-    let tr_top = tr_rect.min.y + pad_y;
-    let hub_ink = if hub_alert {
-        OUTLINE_ALERT
+    // Bottom: Custom 4px linear range gauge with corner clearance for the 84px center circle
+    let (hr_lo, hr_hi) = calc::phase_hr_corridor(&snap.active_phase);
+    let span = (hr_hi - hr_lo).max(1.0) as f32;
+    let wing = span * (0.18 / 0.64);
+    let full_lo = (hr_lo as f32) - wing;
+    let full_hi = (hr_hi as f32) + wing;
+    let norm = ((snap.hr_bpm as f32 - full_lo) / (full_hi - full_lo).max(1.0)).clamp(0.0, 1.0);
+    let bar_w = (ui.available_width() - CENTER_CORNER_CLEARANCE).max(80.0);
+    ui.allocate_ui(Vec2::new(bar_w, 8.0), |ui| {
+        telemetry_range_bar(ui, norm, 0.18..=0.82, health_status);
+    });
+}
+
+// 2. TOP-RIGHT QUADRANT: HUB & NAV (Inner corner = bottom-left -> reserve left clearance on bottom rows)
+fn render_hub_quadrant(ui: &mut egui::Ui, app: &BiomonApp) {
+    let snap = &app.snapshot;
+    let hub_status = if snap.alerts.hub_danger {
+        TelemetryStatus::Critical
+    } else if snap.hub_distance_m > 1000 {
+        TelemetryStatus::Warning
     } else {
-        INK_PRIMARY
+        TelemetryStatus::Nominal
     };
 
-    // Compass dial in upper-left of Top-Right quadrant
-    let compass_sz = (q_h * 0.34).min(q_w * 0.24).clamp(38.0, 120.0);
-    let compass_rect = Rect::from_min_size(
-        Pos2::new(tr_rect.min.x + pad_x * 0.8, tr_rect.min.y + pad_y * 0.8),
-        Vec2::splat(compass_sz),
-    );
-    ui_components::paint_compass_dial(
-        &painter,
-        compass_rect,
-        snap.heading_deg,
-        snap.target_bearing_deg,
-        if hub_alert {
-            OUTLINE_ALERT
-        } else {
-            OUTLINE_INPUT
-        },
+    section_header(ui, "HUB & NAV", hub_status);
+
+    ui.horizontal(|ui| {
+        let left_w = (ui.available_width() - 40.0).max(80.0);
+        ui.allocate_ui_with_layout(
+            Vec2::new(left_w, 28.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                hero_metric(ui, &format!("{}", snap.hub_distance_m), "M", hub_status);
+            },
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let compass_col = if snap.alerts.hub_danger {
+                STATUS_CRITICAL
+            } else {
+                ACCENT_CYAN
+            };
+            ui_components::compass_dial(
+                ui,
+                28.0,
+                snap.heading_deg,
+                snap.target_bearing_deg,
+                compass_col,
+            );
+        });
+    });
+
+    let hdg_str = format!("{:03.0}° {}", snap.heading_deg, snap.cardinal_heading());
+    let brg_str = format!("{:03.0}°", snap.target_bearing_deg);
+    let phase_str = snap.active_phase.clone();
+    sub_metric_grid(
+        ui,
+        &[
+            ("HEADING", &hdg_str),
+            ("BEARING", &brg_str),
+            ("PHASE", &phase_str),
+        ],
     );
 
-    painter.text(
-        Pos2::new(tr_right, tr_top),
-        Align2::RIGHT_TOP,
-        "HUB & NAV",
-        FontId::new(title_sz, FontFamily::Proportional),
-        INK_PRIMARY,
+    let eva_str = format!(
+        "{:02}:{:02}",
+        snap.eva_elapsed_sec / 60,
+        snap.eva_elapsed_sec % 60
     );
-    painter.text(
-        Pos2::new(tr_right, tr_top + title_sz + (q_h * 0.04).clamp(4.0, 18.0)),
-        Align2::RIGHT_TOP,
-        format!("{} M", snap.hub_distance_m),
-        FontId::new(hero_sz, FontFamily::Monospace),
-        hub_ink,
-    );
-    painter.text(
-        Pos2::new(
-            tr_right,
-            tr_top + title_sz + hero_sz + (q_h * 0.07).clamp(8.0, 28.0),
-        ),
-        Align2::RIGHT_TOP,
-        format!(
-            "{:03.0}° {} | {}",
-            snap.heading_deg,
-            snap.cardinal_heading(),
-            snap.active_phase
-        ),
-        FontId::new(sub_sz, FontFamily::Monospace),
-        INK_PRIMARY,
-    );
-    painter.text(
-        Pos2::new(tr_right, tr_rect.max.y - pad_y),
-        Align2::RIGHT_BOTTOM,
-        format!(
-            "{} | SOL {:02} | {:.1}G",
-            snap.callsign, snap.mission_day, snap.g_load
-        ),
-        FontId::new(sub_sz, FontFamily::Monospace),
-        INK_PRIMARY,
-    );
+    let imu_str = format!("{:.2} idx", snap.imu_activity_idx);
+    let cab_t_str = format!("{:.1} C", snap.cabin_temp_c.unwrap_or(21.5));
+    ui.horizontal(|ui| {
+        ui.add_space(CENTER_CORNER_CLEARANCE);
+        let rem_w = ui.available_width().max(120.0);
+        ui.allocate_ui(Vec2::new(rem_w, 25.0), |ui| {
+            sub_metric_grid(
+                ui,
+                &[
+                    ("EVA ELAPSED", &eva_str),
+                    ("IMU MOTION", &imu_str),
+                    ("HAB TEMP", &cab_t_str),
+                ],
+            );
+        });
+    });
 
-    // -------------------------------------------------------------------------
-    // 3. BOTTOM-LEFT: COMMS
-    // -------------------------------------------------------------------------
-    let comms_alert = snap.alerts.comms_danger;
-    let (bl_border, bl_stroke_w) = quadrant_border(app.mode, comms_alert, time_sec);
-    let bl_hovered = !hover_in_circle && hover_pos.is_some_and(|p| bl_rect.contains(p));
-    let bl_fill = panel_fill(bl_hovered, bl_hovered && pointer_down);
-    draw_panel_box(&painter, bl_rect, bl_fill, bl_border, bl_stroke_w);
+    let range_norm = (snap.hub_distance_m as f32 / 1500.0).clamp(0.0, 1.0);
+    ui.horizontal(|ui| {
+        ui.add_space(CENTER_CORNER_CLEARANCE);
+        let rem_w = ui.available_width().max(80.0);
+        ui.allocate_ui(Vec2::new(rem_w, 8.0), |ui| {
+            telemetry_range_bar(ui, range_norm, 0.0..=0.67, hub_status);
+        });
+    });
+}
 
-    let bl_left = bl_rect.min.x + pad_x;
-    let bl_top = bl_rect.min.y + pad_y;
-    let bl_bottom = bl_rect.max.y - pad_y;
-    let comms_color = if comms_alert {
-        OUTLINE_ALERT
+// 3. BOTTOM-LEFT QUADRANT: COMMS (Inner corner = top-right -> reserve right clearance on header & hero rows)
+fn render_comms_quadrant(ui: &mut egui::Ui, app: &BiomonApp) {
+    let snap = &app.snapshot;
+    let online = snap.comms_state == ConnectionState::Online;
+    let comms_status = if online {
+        TelemetryStatus::Nominal
+    } else if app.lan_client.is_manual_blackout() {
+        TelemetryStatus::Warning
     } else {
-        INK_PRIMARY
+        TelemetryStatus::Critical
     };
 
-    let comms_title = if app.hub_endpoint.starts_with("SEARCHING")
-        && snap.comms_state != ConnectionState::Online
-    {
-        "COMMS  |  AUTO-SLOT".to_string()
-    } else {
-        format!("COMMS  |  {}", snap.astronaut_id)
-    };
-    painter.text(
-        Pos2::new(bl_left, bl_top),
-        Align2::LEFT_TOP,
-        comms_title,
-        FontId::new(title_sz, FontFamily::Proportional),
-        INK_PRIMARY,
-    );
+    let top_clear_w = (ui.available_width() - CENTER_CORNER_CLEARANCE).max(120.0);
+    ui.allocate_ui(Vec2::new(top_clear_w, 14.0), |ui| {
+        section_header(ui, "COMMS", comms_status);
+    });
 
-    painter.text(
-        Pos2::new(bl_left, bl_top + title_sz + (q_h * 0.05).clamp(6.0, 18.0)),
-        Align2::LEFT_TOP,
-        format!(
-            "DELAY {:04.1}M | {:.2} AU",
-            snap.one_way_light_min, snap.earth_mars_au
-        ),
-        FontId::new(sub_sz, FontFamily::Monospace),
-        INK_PRIMARY,
-    );
-
-    painter.text(
-        Pos2::new(
-            bl_left,
-            bl_top + title_sz + sub_sz * 1.45 + (q_h * 0.06).clamp(6.0, 22.0),
-        ),
-        Align2::LEFT_TOP,
-        format!(
-            "QUEUE {} | TX {}",
-            snap.unsynced.total(),
-            app.lan_client.frames_sent()
-        ),
-        FontId::new(sub_sz, FontFamily::Monospace),
-        INK_PRIMARY,
-    );
-
-    let sig_sz = (q_h * 0.16).min(q_w * 0.14).clamp(20.0, 50.0);
-    let sig_rect = Rect::from_min_size(Pos2::new(bl_left, bl_bottom - sig_sz), Vec2::splat(sig_sz));
-    ui_components::paint_signal_bars(
-        &painter,
-        sig_rect,
-        snap.comms_state == ConnectionState::Online,
-        comms_alert,
-    );
-
-    let comms_status_label = if snap.comms_state == ConnectionState::Online {
+    let comms_status_label = if online {
         "ONLINE"
     } else if app.lan_client.is_manual_blackout() {
         "BLACKOUT"
     } else if app.hub_endpoint.starts_with("ROSTER FULL") {
-        "ROSTER FULL"
+        "FULL"
     } else if app.hub_endpoint.starts_with("SEARCHING") {
         "SEARCHING"
     } else {
         "OFFLINE"
     };
-    let max_status_w = (q_w - sig_sz - pad_x * 2.8).max(40.0);
-    let status_chars = comms_status_label.chars().count().max(1) as f32;
-    let comms_status_sz = (hero_sz * 0.94).min(max_status_w / (status_chars * 0.62));
-    painter.text(
-        Pos2::new(bl_left + sig_sz + (pad_x * 0.6).clamp(6.0, 14.0), bl_bottom),
-        Align2::LEFT_BOTTOM,
-        comms_status_label,
-        FontId::new(comms_status_sz, FontFamily::Monospace),
-        comms_color,
-    );
 
-    // -------------------------------------------------------------------------
-    // 4. BOTTOM-RIGHT: HAZARD & ENV
-    // -------------------------------------------------------------------------
-    let hazard_alert = snap.alerts.hazard_danger;
-    let (br_border, br_stroke_w) = quadrant_border(app.mode, hazard_alert, time_sec);
-    let br_hovered = !hover_in_circle && hover_pos.is_some_and(|p| br_rect.contains(p));
-    let br_fill = panel_fill(br_hovered, br_hovered && pointer_down);
-    draw_panel_box(&painter, br_rect, br_fill, br_border, br_stroke_w);
-
-    let br_right = br_rect.max.x - pad_x;
-    let br_top = br_rect.min.y + pad_y;
-    let br_bottom = br_rect.max.y - pad_y;
-    let hazard_color = if hazard_alert {
-        OUTLINE_ALERT
+    let slot_unit = if app.hub_endpoint.starts_with("SEARCHING") && !online {
+        "AUTO"
     } else {
-        INK_PRIMARY
+        snap.astronaut_id.as_str()
     };
-    let hazard_status = if hazard_alert { "ALERT" } else { "SAFE" };
 
-    icons::draw_hazard_icon(
-        &painter,
-        Pos2::new(br_right - icon_r, br_top + icon_r),
-        icon_r,
-        hazard_color,
-    );
-    painter.text(
-        Pos2::new(br_right - icon_r * 2.4, br_top),
-        Align2::RIGHT_TOP,
-        "HAZARD & ENV",
-        FontId::new(title_sz, FontFamily::Proportional),
-        INK_PRIMARY,
+    ui.allocate_ui(Vec2::new(top_clear_w, 28.0), |ui| {
+        ui.horizontal(|ui| {
+            let left_w = (ui.available_width() - 36.0).max(80.0);
+            ui.allocate_ui_with_layout(
+                Vec2::new(left_w, 28.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    hero_metric(ui, comms_status_label, slot_unit, comms_status);
+                },
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui_components::signal_bars(ui, 28.0, online);
+            });
+        });
+    });
+
+    let delay_str = format!("{:04.1} min", snap.one_way_light_min);
+    let dist_str = format!("{:.2} AU", snap.earth_mars_au);
+    let slot_str = snap.astronaut_id.clone();
+    sub_metric_grid(
+        ui,
+        &[
+            ("LIGHT DELAY", &delay_str),
+            ("EPHEMERIS", &dist_str),
+            ("CREW SLOT", &slot_str),
+        ],
     );
 
-    let sans_label = snap
+    let queue_str = format!("{} rec", snap.unsynced.total());
+    let tx_str = format!("{} pkts", app.lan_client.frames_sent());
+    let link_ep = if online { "HUB LINKED" } else { "SCANNING" };
+    sub_metric_grid(
+        ui,
+        &[
+            ("WAL QUEUE", &queue_str),
+            ("TX FRAMES", &tx_str),
+            ("LINK STATE", link_ep),
+        ],
+    );
+
+    let owlt_norm = ((snap.one_way_light_min as f32 - 3.0) / 20.0).clamp(0.0, 1.0);
+    telemetry_range_bar(ui, owlt_norm, 0.0..=0.75, comms_status);
+}
+
+// 4. BOTTOM-RIGHT QUADRANT: HAZARD & ENV (Inner corner = top-left -> reserve left clearance on header & hero rows)
+fn render_hazard_quadrant(ui: &mut egui::Ui, app: &BiomonApp) {
+    let snap = &app.snapshot;
+    let hazard_alert = snap.alerts.hazard_danger;
+    let hazard_status = if hazard_alert {
+        TelemetryStatus::Critical
+    } else if snap.cabin_co2_ppm > 2000.0 || snap.radiation_usv_hr > 20.0 {
+        TelemetryStatus::Warning
+    } else {
+        TelemetryStatus::Nominal
+    };
+
+    ui.horizontal(|ui| {
+        ui.add_space(CENTER_CORNER_CLEARANCE);
+        let rem_w = ui.available_width().max(120.0);
+        ui.allocate_ui(Vec2::new(rem_w, 14.0), |ui| {
+            section_header(ui, "HAZARD & ENV", hazard_status);
+        });
+    });
+
+    let hazard_label = if hazard_alert { "ALERT" } else { "SAFE" };
+    let rad_unit = format!("{:.1} uSv/h", snap.radiation_usv_hr);
+
+    ui.horizontal(|ui| {
+        ui.add_space(CENTER_CORNER_CLEARANCE);
+        let rem_w = ui.available_width().max(120.0);
+        ui.allocate_ui(Vec2::new(rem_w, 28.0), |ui| {
+            ui.horizontal(|ui| {
+                let left_w = (ui.available_width() - 36.0).max(80.0);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(left_w, 28.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        hero_metric(ui, hazard_label, &rad_unit, hazard_status);
+                    },
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
+                    let icon_col = if hazard_alert {
+                        STATUS_CRITICAL
+                    } else {
+                        TEXT_SECONDARY
+                    };
+                    icons::draw_hazard_icon(ui.painter(), icon_rect.center(), 12.5, icon_col);
+                });
+            });
+        });
+    });
+
+    let co2_str = format!("{:.0} ppm", snap.cabin_co2_ppm);
+    let o2_str = format!("{:.1}%", snap.cabin_o2_pct.unwrap_or(20.9));
+    let sans_str = snap
         .sans_state
         .as_ref()
         .map(|s| s.sans_risk.as_str())
-        .unwrap_or("LOW");
-    painter.text(
-        Pos2::new(br_right, br_top + title_sz + (q_h * 0.05).clamp(6.0, 18.0)),
-        Align2::RIGHT_TOP,
-        format!("CO2 {:.0} PPM | SANS {}", snap.cabin_co2_ppm, sans_label),
-        FontId::new(sub_sz, FontFamily::Monospace),
-        INK_PRIMARY,
+        .unwrap_or("LOW")
+        .to_string();
+    sub_metric_grid(
+        ui,
+        &[
+            ("CABIN CO2", &co2_str),
+            ("CABIN O2", &o2_str),
+            ("SANS RISK", &sans_str),
+        ],
     );
 
-    painter.text(
-        Pos2::new(br_right, br_bottom - sub_sz * 1.45),
-        Align2::RIGHT_BOTTOM,
-        hazard_status,
-        FontId::new(hero_sz * 0.94, FontFamily::Proportional),
-        hazard_color,
+    let rad_str = format!("{:.2} uSv/h", snap.radiation_usv_hr);
+    let n2_str = format!("{:.2}", snap.blood_n2_idx.unwrap_or(1.08));
+    let cab_p_str = format!("{:.1} kPa", snap.cabin_pressure_kpa.unwrap_or(101.3));
+    sub_metric_grid(
+        ui,
+        &[
+            ("RAD FLUX", &rad_str),
+            ("N2 R-INDEX", &n2_str),
+            ("CABIN PRESS", &cab_p_str),
+        ],
     );
 
-    painter.text(
-        Pos2::new(br_right, br_bottom),
-        Align2::RIGHT_BOTTOM,
-        format!(
-            "O2 {:.1}% | {:.2} USV/H",
-            snap.cabin_o2_pct.unwrap_or(20.9),
-            snap.radiation_usv_hr
-        ),
-        FontId::new(sub_sz, FontFamily::Monospace),
-        hazard_color,
-    );
-
-    // -------------------------------------------------------------------------
-    // CENTER CIRCLE BUTTON (CYCLE)
-    // -------------------------------------------------------------------------
-    let circle_border = mode_outline_color(app.mode);
-    let circle_fill = panel_fill(hover_in_circle, hover_in_circle && pointer_down);
-
-    painter.circle(
-        center,
-        circle_radius,
-        circle_fill,
-        Stroke::new(BORDER_NOMINAL, circle_border),
-    );
-
-    let cycle_lbl_sz = (circle_radius * 0.24).clamp(10.0, 34.0);
-    let cycle_mode_sz = (circle_radius * 0.29).clamp(12.0, 40.0);
-    painter.text(
-        Pos2::new(center.x, center.y - circle_radius * 0.18),
-        Align2::CENTER_CENTER,
-        "CYCLE",
-        FontId::new(cycle_lbl_sz, FontFamily::Proportional),
-        INK_PRIMARY,
-    );
-    painter.text(
-        Pos2::new(center.x, center.y + circle_radius * 0.18),
-        Align2::CENTER_CENTER,
-        app.mode.cycle_badge_label(),
-        FontId::new(cycle_mode_sz, FontFamily::Proportional),
-        INK_PRIMARY,
-    );
+    let rad_norm = (snap.radiation_usv_hr as f32 / 60.0).clamp(0.0, 1.0);
+    telemetry_range_bar(ui, rad_norm, 0.0..=0.83, hazard_status);
 }
 
-fn panel_fill(hovered: bool, pressed: bool) -> Color32 {
-    if pressed {
-        BG_ACTIVE
-    } else if hovered {
-        BG_HOVER
-    } else {
-        BG_PRIMARY
-    }
-}
-
-fn draw_panel_box(
-    painter: &egui::Painter,
-    rect: Rect,
-    fill: Color32,
-    border_color: Color32,
-    stroke_width: f32,
-) {
-    painter.rect(
-        rect,
-        CornerRadius::same(10),
-        fill,
-        Stroke::new(stroke_width, border_color),
-        StrokeKind::Inside,
-    );
-}
+// ============================================================================
+// DETAIL SCREENS (`1.0px` outer panel border only, zero nested box clutter)
+// ============================================================================
 
 fn render_detail_screen(ui: &mut egui::Ui, app: &mut BiomonApp, quadrant: QuadrantId) {
-    let screen_rect = ui.max_rect();
-    let time_sec = ui.input(|i| i.time);
-    let min_dim = screen_rect.width().min(screen_rect.height());
     let is_alert = match quadrant {
         QuadrantId::HealthAndSuit => app.snapshot.alerts.health_danger,
         QuadrantId::HubAndNav => app.snapshot.alerts.hub_danger,
         QuadrantId::CommsAndDisplay => app.snapshot.alerts.comms_danger,
         QuadrantId::HazardAndEnv => app.snapshot.alerts.hazard_danger,
     };
-
-    let (border_color, border_width) = quadrant_border(app.mode, is_alert, time_sec);
-    let outer_pad = (min_dim * 0.01).clamp(3.0, 8.0);
-    let outer_rect = screen_rect.shrink(outer_pad);
-    let theme = CardTheme::for_mobile(app.mode == AppMode::InputMode, is_alert);
-
-    let painter = ui.painter();
-    painter.rect(
-        outer_rect,
-        CornerRadius::same(10),
-        BG_PRIMARY,
-        Stroke::new(border_width, border_color),
-        StrokeKind::Inside,
-    );
-
-    let pad_x = (outer_rect.width() * 0.022).clamp(8.0, 20.0);
-    let pad_y = (outer_rect.height() * 0.022).clamp(6.0, 14.0);
-    let inner_rect = outer_rect.shrink2(Vec2::new(pad_x, pad_y));
-
-    if app.mode == AppMode::ViewMode {
-        // VIEW MODE: No title, no header RETURN button — entire screen is tap-anywhere RETURN.
-        let tap_return = ui.interact(
-            outer_rect,
-            ui.scope_id().with(("view_tap_return", quadrant as u8)),
-            Sense::click(),
-        );
-        ui.scope_builder(egui::UiBuilder::new().max_rect(inner_rect), |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            match quadrant {
-                QuadrantId::HealthAndSuit => render_health_detail(ui, app, theme, is_alert),
-                QuadrantId::HubAndNav => render_hub_nav_detail(ui, app, theme, is_alert),
-                QuadrantId::CommsAndDisplay => render_comms_detail(ui, app, theme, is_alert),
-                QuadrantId::HazardAndEnv => render_hazard_detail(ui, app, theme, is_alert),
-            }
-        });
-        if tap_return.clicked() {
-            app.screen = Screen::MainHud;
-        }
+    let status = if is_alert {
+        TelemetryStatus::Critical
     } else {
-        // INPUT MODE: No top title clutter; interactive controls above a large bottom RETURN button.
-        let gap = (inner_rect.height() * 0.018).clamp(6.0, 12.0);
-        let ret_h = (inner_rect.height() * 0.13).clamp(50.0, 96.0);
-        let content_rect = Rect::from_min_max(
-            inner_rect.min,
-            Pos2::new(inner_rect.max.x, (inner_rect.max.y - ret_h - gap).max(inner_rect.min.y + 40.0)),
-        );
-        let ret_rect = Rect::from_min_max(
-            Pos2::new(inner_rect.min.x, content_rect.max.y + gap),
-            inner_rect.max,
-        );
+        TelemetryStatus::Nominal
+    };
+    let theme = CardTheme::for_mobile(app.mode == AppMode::InputMode, is_alert);
+    let (cycle_mode, mode_name) = active_cycle_mode(app);
+    let mode_color = cycle_mode_color(cycle_mode);
+    let ctx = ui.ctx().clone();
 
-        ui.scope_builder(egui::UiBuilder::new().max_rect(content_rect), |ui| {
+    telemetry_panel_frame().show(ui, |ui| {
+        ui.set_min_size(ui.available_size());
+        section_header(ui, quadrant.title(), status);
+        ui.add_space(4.0);
+
+        let total_h = ui.available_height();
+        let footer_h = 34.0;
+        let body_h = (total_h - footer_h - 6.0).max(80.0);
+
+        ui.allocate_ui(Vec2::new(ui.available_width(), body_h), |ui| {
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| match quadrant {
@@ -626,15 +690,41 @@ fn render_detail_screen(ui: &mut egui::Ui, app: &mut BiomonApp, quadrant: Quadra
                 });
         });
 
-        ui.scope_builder(egui::UiBuilder::new().max_rect(ret_rect), |ui| {
-            let ctx = ui.ctx().clone();
-            let w = ui.available_width();
+        ui.add_space(4.0);
+        // Bottom action strip inside Detail view: [ CYCLE : MODE ] + [ < RETURN TO HUD ]
+        ui.columns(2, |cols| {
+            let w0 = cols[0].available_width();
+            let (cycle_rect, cycle_resp) =
+                cols[0].allocate_exact_size(Vec2::new(w0, footer_h), Sense::click());
+            if cycle_resp.hovered() {
+                cols[0].ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let fill = lerp_with_panel(mode_color, if cycle_resp.hovered() { 0.28 } else { 0.20 });
+            cols[0].painter().rect(
+                cycle_rect,
+                CornerRadius::same(4),
+                fill,
+                Stroke::new(2.0, mode_color),
+                StrokeKind::Inside,
+            );
+            cols[0].painter().text(
+                cycle_rect.center(),
+                Align2::CENTER_CENTER,
+                format!("CYCLE MODE : {mode_name}"),
+                FontId::monospace(12.0),
+                mode_color,
+            );
+            if cycle_resp.clicked() {
+                app.mode.toggle();
+            }
+
+            let w1 = cols[1].available_width();
             if ui_components::touch_button(
-                ui,
+                &mut cols[1],
                 &ctx,
-                ("input_return_btn", quadrant as u8),
-                Vec2::new(w, ret_rect.height()),
-                "RETURN",
+                ("detail_return_btn", quadrant as u8),
+                Vec2::new(w1, footer_h),
+                "[ < RETURN TO HUD ]",
                 "",
                 false,
                 theme,
@@ -644,80 +734,98 @@ fn render_detail_screen(ui: &mut egui::Ui, app: &mut BiomonApp, quadrant: Quadra
                 app.screen = Screen::MainHud;
             }
         });
-    }
+    });
 }
 
 fn render_health_detail(ui: &mut egui::Ui, app: &mut BiomonApp, theme: CardTheme, is_alert: bool) {
     let ctx = ui.ctx().clone();
     if app.mode == AppMode::ViewMode {
         let snap = &app.snapshot;
-        let val_col = if is_alert { OUTLINE_ALERT } else { INK_PRIMARY };
+        let val_col = if is_alert {
+            STATUS_CRITICAL
+        } else {
+            TEXT_PRIMARY
+        };
         let avail_w = ui.available_width();
         let avail_h = ui.available_height();
         let narrow = avail_w < 540.0;
-        let gap = (avail_h * 0.02).clamp(4.0, 10.0);
+        let gap = 6.0;
 
         let cards: [(&str, String, Color32); 8] = [
             ("HEART RATE", format!("{:.0} BPM", snap.hr_bpm), val_col),
             (
                 "CUFF SBP / RESP",
-                format!("{:.0} / {:.0}", snap.sbp_mmhg, snap.resp_brpm),
-                INK_PRIMARY,
+                format!("{:.0} mmHg / {:.0}", snap.sbp_mmhg, snap.resp_brpm),
+                TEXT_PRIMARY,
             ),
             (
                 "SPO2 / TISSUE O2",
-                format!("{:.0}% / {:.0}%", snap.spo2_pct, snap.tissue_o2_pct.unwrap_or(93.5)),
+                format!(
+                    "{:.0}% / {:.0}%",
+                    snap.spo2_pct,
+                    snap.tissue_o2_pct.unwrap_or(93.5)
+                ),
                 val_col,
             ),
             (
                 "N2 R-IDX / SHOCK",
-                format!("{:.2} / {:.2}", snap.blood_n2_idx.unwrap_or(1.08), snap.shock_index),
+                format!(
+                    "{:.2} / {:.2}",
+                    snap.blood_n2_idx.unwrap_or(1.08),
+                    snap.shock_index
+                ),
                 val_col,
             ),
             (
-                "SUIT P / HUMID",
+                "SUIT PRESS / HUMID",
                 format!(
-                    "{:.1} KPA / {:.0}%",
+                    "{:.1} kPa / {:.0}%",
                     snap.suit_pressure_kpa.unwrap_or(29.6),
                     snap.suit_humidity_pct.unwrap_or(38.0)
                 ),
-                INK_PRIMARY,
+                TEXT_PRIMARY,
             ),
             (
                 "SKIN / BURN RATE",
-                format!("{:.1}C / {:.0} KCAL/H", snap.skin_temp_c, snap.kcal_per_sec * 3600.0),
-                INK_PRIMARY,
+                format!(
+                    "{:.1} C / {:.0} kcal/h",
+                    snap.skin_temp_c,
+                    snap.kcal_per_sec * 3600.0
+                ),
+                TEXT_PRIMARY,
             ),
             (
                 "SWEAT / FLUID BAL",
                 format!(
-                    "{:.0} ML / {:.0} ML",
-                    snap.daily_physio.sweat_loss_ml_total,
-                    snap.daily_nutrition.fluid_ml_total
+                    "{:.0} mL / {:.0} mL",
+                    snap.daily_physio.sweat_loss_ml_total, snap.daily_nutrition.fluid_ml_total
                 ),
                 if (snap.daily_physio.sweat_loss_ml_total - snap.daily_nutrition.fluid_ml_total)
                     > 1500.0
                 {
-                    OUTLINE_ALERT
+                    STATUS_CRITICAL
                 } else {
-                    INK_PRIMARY
+                    TEXT_PRIMARY
                 },
             ),
             (
                 "OSTEO / ORTHO",
                 format!(
                     "{} / {}",
-                    snap.osteo_state.as_ref().map(|o| o.osteo_risk.as_str()).unwrap_or("LOW"),
+                    snap.osteo_state
+                        .as_ref()
+                        .map(|o| o.osteo_risk.as_str())
+                        .unwrap_or("LOW"),
                     snap.orthostatic_risk
                 ),
-                INK_PRIMARY,
+                TEXT_PRIMARY,
             ),
         ];
 
         let cols_per_row = if narrow { 2 } else { 4 };
         let card_rows = 8 / cols_per_row;
-        let top_frac = if narrow { 0.62 } else { 0.56 };
-        let row_h = ((avail_h * top_frac - gap * (card_rows as f32)) / card_rows as f32).max(40.0);
+        let top_frac = if narrow { 0.58 } else { 0.52 };
+        let row_h = ((avail_h * top_frac - gap * (card_rows as f32)) / card_rows as f32).max(36.0);
 
         for row_idx in 0..card_rows {
             let start = row_idx * cols_per_row;
@@ -730,94 +838,46 @@ fn render_health_detail(ui: &mut egui::Ui, app: &mut BiomonApp, theme: CardTheme
             ui.add_space(gap);
         }
 
-        let rem_h = ui.available_height().max(56.0);
         let (lo, hi) = calc::phase_hr_corridor(&snap.active_phase);
-        let hdr_text = format!(
-            "PHASE {} HR ({:.0}–{:.0}) | EVA {:02}:{:02}",
-            snap.active_phase,
-            lo,
-            hi,
-            snap.eva_elapsed_sec / 60,
-            snap.eva_elapsed_sec % 60
-        );
-
-        ui.allocate_ui(Vec2::new(avail_w, rem_h), |ui| {
-            ui.columns(2, |cols| {
-                let col0_w = cols[0].available_width();
-                let hdr_chars = hdr_text.chars().count().max(1) as f32;
-                let hdr_sz = (rem_h * 0.12)
-                    .min(col0_w / (hdr_chars * 0.56))
-                    .clamp(9.0, 24.0);
-                cols[0].add(
-                    egui::Label::new(
-                        egui::RichText::new(&hdr_text)
-                            .size(hdr_sz)
-                            .strong()
-                            .color(INK_PRIMARY),
-                    )
-                    .truncate(),
-                );
-                cols[0].add_space(gap * 0.45);
-                ui_components::corridor_bar(
-                    &mut cols[0],
-                    col0_w,
-                    snap.hr_bpm as f32,
-                    lo as f32,
-                    hi as f32,
-                    if is_alert { OUTLINE_ALERT } else { OUTLINE_VIEW },
-                );
-                cols[0].add_space(gap * 0.55);
-                let nut_h = cols[0].available_height().max(38.0);
-                ui_components::stat_card(
-                    &mut cols[0],
-                    nut_h,
-                    "SOL NUTRITION (IN / BURN / NA / CA)",
-                    &format!(
-                        "{:.0}/{:.0} KCAL | {:.0} NA | {:.0} CA",
-                        snap.daily_nutrition.kcal_total,
-                        snap.daily_physio.kcal_burned_total,
-                        snap.daily_nutrition.sodium_mg_total,
-                        snap.daily_nutrition.calcium_mg_total
-                    ),
-                    INK_PRIMARY,
-                    theme,
-                );
-
-                cols[1].horizontal(|ui| {
-                    let suit_ok = snap.suit_pressure_kpa.unwrap_or(29.6) >= 25.0;
-                    let zc = if suit_ok { OUTLINE_VIEW } else { OUTLINE_ALERT };
-                    let suit_sz = (rem_h * 0.90).min(ui.available_width() * 0.36).clamp(40.0, 240.0);
-                    ui_components::suit_schematic(
-                        ui,
-                        suit_sz,
-                        [INK_PRIMARY, zc, OUTLINE_VIEW, INK_PRIMARY, zc],
-                    );
-                    ui.add_space(gap);
-                    let sleep_txt = snap
-                        .sleep_epochs
-                        .first()
-                        .map(|e| format!("{} ({:.0} BPM)", e.sleep_state, e.hr_bpm_avg.unwrap_or(56.0)))
-                        .unwrap_or_else(|| "SLEEP NOMINAL".to_string());
-                    ui.vertical(|ui| {
-                        ui_components::stat_card(
-                            ui,
-                            rem_h.max(48.0),
-                            &format!("ACTIGRAPHY (TARGET {}M)", snap.sleep_target_min),
-                            &sleep_txt,
-                            INK_PRIMARY,
-                            theme,
-                        );
-                    });
-                });
-            });
+        elevated_card_frame().show(ui, |ui| {
+            let eva_str = format!(
+                "{:02}:{:02}",
+                snap.eva_elapsed_sec / 60,
+                snap.eva_elapsed_sec % 60
+            );
+            let corr_str = format!("{:.0}-{:.0} BPM", lo, hi);
+            let kcal_str = format!(
+                "{:.0}/{:.0} kcal",
+                snap.daily_nutrition.kcal_total, snap.daily_physio.kcal_burned_total
+            );
+            let na_ca_str = format!(
+                "{:.0} Na / {:.0} Ca mg",
+                snap.daily_nutrition.sodium_mg_total, snap.daily_nutrition.calcium_mg_total
+            );
+            sub_metric_grid(
+                ui,
+                &[
+                    ("PHASE CORRIDOR", &corr_str),
+                    ("EVA ELAPSED", &eva_str),
+                    ("SOL ENERGY", &kcal_str),
+                    ("ELECTROLYTES", &na_ca_str),
+                ],
+            );
+            ui.add_space(4.0);
+            ui_components::corridor_bar(
+                ui,
+                ui.available_width(),
+                snap.hr_bpm as f32,
+                lo as f32,
+                hi as f32,
+                val_col,
+            );
         });
     } else {
-        // INPUT MODE: Glove-friendly ISS Food Cache selector + Meal % + Log Meal / Hydration / Exercise
         let avail_w = ui.available_width();
         let avail_h = ui.available_height();
         let narrow = avail_w < 540.0;
-        let gap = (avail_h * 0.018).clamp(4.0, 10.0);
-        let hdr_sz = (avail_h * 0.042).min(avail_w * 0.030).clamp(11.0, 24.0);
+        let gap = 6.0;
         let food_count = app.snapshot.food_cache.len();
         let selected_idx = app.selected_food_idx.min(food_count.saturating_sub(1));
 
@@ -825,19 +885,12 @@ fn render_health_detail(ui: &mut egui::Ui, app: &mut BiomonApp, theme: CardTheme
         let food_rows = food_count.max(1).div_ceil(food_cols);
         let portion_rows = if narrow { 2 } else { 1 };
         let total_rows = (food_rows + portion_rows + 2) as f32;
-        let body_h = (avail_h - hdr_sz - gap * (total_rows + 1.0)).max(160.0);
-        let btn_h = (body_h / total_rows).clamp(38.0, 110.0);
+        let btn_h = ((avail_h - gap * (total_rows + 2.0)) / total_rows).clamp(32.0, 52.0);
 
-        ui.label(
-            egui::RichText::new(format!(
-                "ISS RATION, EXERCISE & HYDRATION  —  {}",
-                app.status_banner
-            ))
-            .size(hdr_sz)
-            .strong()
-            .color(INK_PRIMARY),
-        );
-        ui.add_space(gap);
+        ui.horizontal(|ui| {
+            status_badge(ui, &app.status_banner, TelemetryStatus::Info);
+        });
+        ui.add_space(4.0);
 
         let foods: Vec<(usize, String, String)> = app
             .snapshot
@@ -854,7 +907,7 @@ fn render_health_detail(ui: &mut egui::Ui, app: &mut BiomonApp, theme: CardTheme
                 (
                     idx,
                     format!("{} {}", f.food_id, short_name),
-                    format!("{:.0}K|{:.0}NA", f.kcal, f.sodium_mg),
+                    format!("{:.0} kcal  {:.0} Na", f.kcal, f.sodium_mg),
                 )
             })
             .collect();
@@ -882,7 +935,6 @@ fn render_health_detail(ui: &mut egui::Ui, app: &mut BiomonApp, theme: CardTheme
             ui.add_space(gap);
         }
 
-        // Consumption percentage buttons (100%, 50%, 25%, 0%)
         let pcts = [100_u8, 50, 25, 0];
         if narrow {
             for r in 0..2 {
@@ -933,7 +985,6 @@ fn render_health_detail(ui: &mut egui::Ui, app: &mut BiomonApp, theme: CardTheme
             ui.add_space(gap);
         }
 
-        // Action commit buttons: Meal + Hydration Pouch + Exercise
         ui.columns(3, |cols| {
             let w0 = cols[0].available_width();
             if ui_components::touch_button(
@@ -941,7 +992,11 @@ fn render_health_detail(ui: &mut egui::Ui, app: &mut BiomonApp, theme: CardTheme
                 &ctx,
                 "commit_meal_log",
                 Vec2::new(w0, btn_h),
-                if narrow { "LOG MEAL" } else { "LOG SELECTED MEAL" },
+                if narrow {
+                    "LOG MEAL"
+                } else {
+                    "LOG SELECTED MEAL"
+                },
                 &format!("{}%", app.selected_meal_pct),
                 false,
                 CardTheme::INPUT,
@@ -985,15 +1040,14 @@ fn render_health_detail(ui: &mut egui::Ui, app: &mut BiomonApp, theme: CardTheme
         });
         ui.add_space(gap);
 
-        let totals_txt = format!(
-            "{:.0}/{:.0} KCAL | {:.0}MG NA | {:.0} ML",
-            app.snapshot.daily_nutrition.kcal_total,
-            app.snapshot.daily_physio.kcal_burned_total,
-            app.snapshot.daily_nutrition.sodium_mg_total,
-            app.snapshot.daily_nutrition.fluid_ml_total
+        let in_burn_str = format!(
+            "{:.0}/{:.0} kcal",
+            app.snapshot.daily_nutrition.kcal_total, app.snapshot.daily_physio.kcal_burned_total
         );
+        let na_str = format!("{:.0} mg", app.snapshot.daily_nutrition.sodium_mg_total);
+        let fluid_str = format!("{:.0} mL", app.snapshot.daily_nutrition.fluid_ml_total);
         let recent_txt = if app.snapshot.recent_inputs.is_empty() {
-            "NO LOGS IN WAL".to_string()
+            "NO LOGS".to_string()
         } else {
             app.snapshot
                 .recent_inputs
@@ -1007,72 +1061,66 @@ fn render_health_detail(ui: &mut egui::Ui, app: &mut BiomonApp, theme: CardTheme
                     )
                 })
                 .collect::<Vec<_>>()
-                .join(" | ")
+                .join(", ")
         };
 
-        if narrow {
-            ui_components::stat_card(
+        elevated_card_frame().show(ui, |ui| {
+            sub_metric_grid(
                 ui,
-                btn_h,
-                "IN / BURN / SODIUM / FLUID",
-                &totals_txt,
-                INK_PRIMARY,
-                CardTheme::VIEW,
+                &[
+                    ("INTAKE / BURN", &in_burn_str),
+                    ("SODIUM", &na_str),
+                    ("FLUID", &fluid_str),
+                    ("RECENT WAL", &recent_txt),
+                ],
             );
-        } else {
-            ui.columns(2, |cols| {
-                ui_components::stat_card(
-                    &mut cols[0],
-                    btn_h,
-                    "TODAY INTAKE / BURN / SODIUM / FLUID",
-                    &totals_txt,
-                    INK_PRIMARY,
-                    CardTheme::VIEW,
-                );
-                ui_components::stat_card(
-                    &mut cols[1],
-                    btn_h,
-                    "RECENT CREW LOGS (SQLITE WAL)",
-                    &recent_txt,
-                    INK_PRIMARY,
-                    CardTheme::VIEW,
-                );
-            });
-        }
+        });
     }
 }
 
 fn render_hub_nav_detail(ui: &mut egui::Ui, app: &mut BiomonApp, theme: CardTheme, is_alert: bool) {
     let ctx = ui.ctx().clone();
-    let val_col = if is_alert { OUTLINE_ALERT } else { INK_PRIMARY };
+    let val_col = if is_alert {
+        STATUS_CRITICAL
+    } else {
+        TEXT_PRIMARY
+    };
     let avail_w = ui.available_width();
     let avail_h = ui.available_height();
     let narrow = avail_w < 540.0;
-    let gap = (avail_h * 0.022).clamp(4.0, 12.0);
-    let hdr_sz = (avail_h * 0.042).min(avail_w * 0.03).clamp(12.0, 26.0);
-    let top_h = if app.mode == AppMode::ViewMode {
-        ((avail_h - gap * 2.0) / if narrow { 4.0 } else { 3.0 }).max(44.0)
-    } else {
-        let total_rows = if narrow { 6.0 } else { 3.0 };
-        ((avail_h - hdr_sz - gap * total_rows) / total_rows).max(48.0)
-    };
+    let gap = 6.0;
+    let top_h = ((avail_h - gap * 4.0) / if narrow { 5.0 } else { 3.5 }).clamp(36.0, 58.0);
 
     let nav_cards: [(&str, String, Color32); 4] = [
-        ("HABITAT RANGE", format!("{} M", app.snapshot.hub_distance_m), val_col),
+        (
+            "HABITAT RANGE",
+            format!("{} M", app.snapshot.hub_distance_m),
+            val_col,
+        ),
         (
             "HEADING / CARDINAL",
-            format!("{:03.0}° {}", app.snapshot.heading_deg, app.snapshot.cardinal_heading()),
-            INK_PRIMARY,
+            format!(
+                "{:03.0}° {}",
+                app.snapshot.heading_deg,
+                app.snapshot.cardinal_heading()
+            ),
+            TEXT_PRIMARY,
         ),
         (
             "PHASE / MISSION SOL",
-            format!("{} / SOL {:02}", app.snapshot.active_phase, app.snapshot.mission_day),
-            INK_PRIMARY,
+            format!(
+                "{} / SOL {:02}",
+                app.snapshot.active_phase, app.snapshot.mission_day
+            ),
+            TEXT_PRIMARY,
         ),
         (
             "G-LOAD / IMU ACT",
-            format!("{:.2} G / {:.2}", app.snapshot.g_load, app.snapshot.imu_activity_idx),
-            INK_PRIMARY,
+            format!(
+                "{:.2} G / {:.2}",
+                app.snapshot.g_load, app.snapshot.imu_activity_idx
+            ),
+            TEXT_PRIMARY,
         ),
     ];
 
@@ -1097,86 +1145,32 @@ fn render_hub_nav_detail(ui: &mut egui::Ui, app: &mut BiomonApp, theme: CardThem
     }
 
     if app.mode == AppMode::ViewMode {
-        let rem_h = (avail_h - (top_h + gap) * if narrow { 2.0 } else { 1.0 }).max(96.0);
-        let pair_h = ((rem_h - gap) * 0.5).max(44.0);
-        let compass_sz = (rem_h * 0.92).min(avail_w * 0.24).clamp(54.0, 280.0);
-
-        ui.columns(2, |cols| {
-            cols[0].horizontal(|ui| {
-                ui_components::compass_dial(
-                    ui,
-                    compass_sz,
-                    app.snapshot.heading_deg,
-                    app.snapshot.target_bearing_deg,
-                    if is_alert { OUTLINE_ALERT } else { OUTLINE_INPUT },
-                );
-                ui.add_space(gap);
-                ui.vertical(|ui| {
-                    ui_components::stat_card(
-                        ui,
-                        pair_h,
-                        "CREW PROFILE",
-                        &format!(
-                            "{} ({:.0}KG {:.0}CM)",
-                            app.snapshot.callsign, app.snapshot.weight_kg, app.snapshot.height_cm
-                        ),
-                        INK_PRIMARY,
-                        theme,
-                    );
-                    ui.add_space(gap);
-                    ui_components::stat_card(
-                        ui,
-                        pair_h,
-                        "CABIN MOTION / TEMP",
-                        &format!(
-                            "IDX {:.2} / {:.1}C",
-                            app.snapshot.cabin_motion_idx,
-                            app.snapshot.cabin_temp_c.unwrap_or(21.5)
-                        ),
-                        INK_PRIMARY,
-                        theme,
-                    );
-                });
-            });
-
-            ui_components::stat_card(
-                &mut cols[1],
-                pair_h,
-                "EARTH–MARS EPHEMERIS",
-                &format!(
-                    "{:.2} AU  |  {:04.1} MIN LIGHT",
-                    app.snapshot.earth_mars_au, app.snapshot.one_way_light_min
-                ),
-                INK_PRIMARY,
-                theme,
+        elevated_card_frame().show(ui, |ui| {
+            let profile_str = format!(
+                "{} ({:.0}kg {:.0}cm)",
+                app.snapshot.callsign, app.snapshot.weight_kg, app.snapshot.height_cm
             );
-            cols[1].add_space(gap);
-            ui_components::stat_card(
-                &mut cols[1],
-                pair_h,
-                "TELEMETRY SEQ / UTC",
-                &format!(
-                    "#{}  {}",
-                    app.snapshot.seq_id,
-                    app.snapshot
-                        .recorded_at_utc
-                        .strip_prefix("2026-")
-                        .unwrap_or(&app.snapshot.recorded_at_utc)
-                ),
-                INK_PRIMARY,
-                theme,
+            let cabin_str = format!(
+                "{:.2} / {:.1} C",
+                app.snapshot.cabin_motion_idx,
+                app.snapshot.cabin_temp_c.unwrap_or(21.5)
+            );
+            let eph_str = format!(
+                "{:.2} AU ({:04.1}m)",
+                app.snapshot.earth_mars_au, app.snapshot.one_way_light_min
+            );
+            let seq_str = format!("#{}", app.snapshot.seq_id);
+            sub_metric_grid(
+                ui,
+                &[
+                    ("CREW PROFILE", &profile_str),
+                    ("MOTION / TEMP", &cabin_str),
+                    ("EPHEMERIS", &eph_str),
+                    ("TELEMETRY SEQ", &seq_str),
+                ],
             );
         });
     } else {
-        // INPUT MODE: Mission Phase Switcher + Heading & Range simulation controls
-        ui.label(
-            egui::RichText::new("GLOVE FLIGHT PHASE & NAVIGATION CONTROLS")
-                .size(hdr_sz)
-                .strong()
-                .color(INK_PRIMARY),
-        );
-        ui.add_space(gap);
-
         let phases = ["LAUNCH", "ORBIT", "EVA", "REENTRY"];
         if narrow {
             for r in 0..2 {
@@ -1227,162 +1221,88 @@ fn render_hub_nav_detail(ui: &mut egui::Ui, app: &mut BiomonApp, theme: CardThem
             ui.add_space(gap);
         }
 
-        if narrow {
-            ui.columns(2, |cols| {
-                let w0 = cols[0].available_width();
-                if ui_components::touch_button(
-                    &mut cols[0],
-                    &ctx,
-                    "nav_hdg_left",
-                    Vec2::new(w0, top_h),
-                    "HDG -45°",
-                    "",
-                    false,
-                    CardTheme::INPUT,
-                )
-                .clicked()
-                {
-                    app.snapshot.heading_deg = (app.snapshot.heading_deg - 45.0).rem_euclid(360.0);
-                }
+        ui.columns(4, |cols| {
+            let w0 = cols[0].available_width();
+            if ui_components::touch_button(
+                &mut cols[0],
+                &ctx,
+                "nav_hdg_left",
+                Vec2::new(w0, top_h),
+                "HDG -45°",
+                "",
+                false,
+                CardTheme::INPUT,
+            )
+            .clicked()
+            {
+                app.snapshot.heading_deg = (app.snapshot.heading_deg - 45.0).rem_euclid(360.0);
+            }
 
-                let w1 = cols[1].available_width();
-                if ui_components::touch_button(
-                    &mut cols[1],
-                    &ctx,
-                    "nav_hdg_right",
-                    Vec2::new(w1, top_h),
-                    "HDG +45°",
-                    "",
-                    false,
-                    CardTheme::INPUT,
-                )
-                .clicked()
-                {
-                    app.snapshot.heading_deg = (app.snapshot.heading_deg + 45.0).rem_euclid(360.0);
-                }
-            });
-            ui.add_space(gap);
-            ui.columns(2, |cols| {
-                let w2 = cols[0].available_width();
-                if ui_components::touch_button(
-                    &mut cols[0],
-                    &ctx,
-                    "nav_range_plus",
-                    Vec2::new(w2, top_h),
-                    "RANGE +250M",
-                    "",
-                    false,
-                    CardTheme::INPUT,
-                )
-                .clicked()
-                {
-                    app.snapshot.hub_distance_m = (app.snapshot.hub_distance_m + 250).min(3000);
-                    app.snapshot.recompute_derived();
-                }
+            let w1 = cols[1].available_width();
+            if ui_components::touch_button(
+                &mut cols[1],
+                &ctx,
+                "nav_hdg_right",
+                Vec2::new(w1, top_h),
+                "HDG +45°",
+                "",
+                false,
+                CardTheme::INPUT,
+            )
+            .clicked()
+            {
+                app.snapshot.heading_deg = (app.snapshot.heading_deg + 45.0).rem_euclid(360.0);
+            }
 
-                let w3 = cols[1].available_width();
-                if ui_components::touch_button(
-                    &mut cols[1],
-                    &ctx,
-                    "nav_range_home",
-                    Vec2::new(w3, top_h),
-                    "HUB 222M",
-                    "",
-                    false,
-                    CardTheme::INPUT,
-                )
-                .clicked()
-                {
-                    app.snapshot.hub_distance_m = 222;
-                    app.snapshot.recompute_derived();
-                }
-            });
-        } else {
-            ui.columns(4, |cols| {
-                let w0 = cols[0].available_width();
-                if ui_components::touch_button(
-                    &mut cols[0],
-                    &ctx,
-                    "nav_hdg_left",
-                    Vec2::new(w0, top_h),
-                    "HEADING -45°",
-                    "",
-                    false,
-                    CardTheme::INPUT,
-                )
-                .clicked()
-                {
-                    app.snapshot.heading_deg = (app.snapshot.heading_deg - 45.0).rem_euclid(360.0);
-                }
+            let w2 = cols[2].available_width();
+            if ui_components::touch_button(
+                &mut cols[2],
+                &ctx,
+                "nav_range_plus",
+                Vec2::new(w2, top_h),
+                "RANGE +250M",
+                "",
+                false,
+                CardTheme::INPUT,
+            )
+            .clicked()
+            {
+                app.snapshot.hub_distance_m = (app.snapshot.hub_distance_m + 250).min(3000);
+                app.snapshot.recompute_derived();
+            }
 
-                let w1 = cols[1].available_width();
-                if ui_components::touch_button(
-                    &mut cols[1],
-                    &ctx,
-                    "nav_hdg_right",
-                    Vec2::new(w1, top_h),
-                    "HEADING +45°",
-                    "",
-                    false,
-                    CardTheme::INPUT,
-                )
-                .clicked()
-                {
-                    app.snapshot.heading_deg = (app.snapshot.heading_deg + 45.0).rem_euclid(360.0);
-                }
-
-                let w2 = cols[2].available_width();
-                if ui_components::touch_button(
-                    &mut cols[2],
-                    &ctx,
-                    "nav_range_plus",
-                    Vec2::new(w2, top_h),
-                    "RANGE +250 M",
-                    "",
-                    false,
-                    CardTheme::INPUT,
-                )
-                .clicked()
-                {
-                    app.snapshot.hub_distance_m = (app.snapshot.hub_distance_m + 250).min(3000);
-                    app.snapshot.recompute_derived();
-                }
-
-                let w3 = cols[3].available_width();
-                if ui_components::touch_button(
-                    &mut cols[3],
-                    &ctx,
-                    "nav_range_home",
-                    Vec2::new(w3, top_h),
-                    "RETURN HUB 222M",
-                    "",
-                    false,
-                    CardTheme::INPUT,
-                )
-                .clicked()
-                {
-                    app.snapshot.hub_distance_m = 222;
-                    app.snapshot.recompute_derived();
-                }
-            });
-        }
+            let w3 = cols[3].available_width();
+            if ui_components::touch_button(
+                &mut cols[3],
+                &ctx,
+                "nav_range_home",
+                Vec2::new(w3, top_h),
+                "HUB 222M",
+                "",
+                false,
+                CardTheme::INPUT,
+            )
+            .clicked()
+            {
+                app.snapshot.hub_distance_m = 222;
+                app.snapshot.recompute_derived();
+            }
+        });
     }
 }
 
 fn render_comms_detail(ui: &mut egui::Ui, app: &mut BiomonApp, theme: CardTheme, is_alert: bool) {
     let ctx = ui.ctx().clone();
-    let val_col = if is_alert { OUTLINE_ALERT } else { INK_PRIMARY };
+    let val_col = if is_alert {
+        STATUS_CRITICAL
+    } else {
+        TEXT_PRIMARY
+    };
     let avail_w = ui.available_width();
     let avail_h = ui.available_height();
     let narrow = avail_w < 540.0;
-    let gap = (avail_h * 0.022).clamp(4.0, 12.0);
-    let rows_total = match (app.mode == AppMode::ViewMode, narrow) {
-        (true, true) => 4.0,
-        (true, false) => 3.0,
-        (false, true) => 9.0,
-        (false, false) => 5.0,
-    };
-    let row_h = ((avail_h - gap * (rows_total - 1.0)) / rows_total).max(44.0);
+    let gap = 6.0;
+    let row_h = ((avail_h - gap * 5.0) / if narrow { 7.0 } else { 5.0 }).clamp(34.0, 52.0);
 
     let link_status_label = if app.snapshot.comms_state == ConnectionState::Online {
         "ONLINE"
@@ -1398,21 +1318,21 @@ fn render_comms_detail(ui: &mut egui::Ui, app: &mut BiomonApp, theme: CardTheme,
 
     let top_cards: [(&str, String, Color32); 4] = [
         ("SURFACE LAN LINK", link_status_label.to_string(), val_col),
-        ("HUB ENDPOINT", app.hub_endpoint.clone(), INK_PRIMARY),
+        ("HUB ENDPOINT", app.hub_endpoint.clone(), TEXT_PRIMARY),
         (
             "CREW SLOT / QUEUE",
             format!(
-                "{} ({}) | {} REC",
+                "{} ({})  {} rec",
                 app.snapshot.astronaut_id,
                 app.snapshot.callsign,
                 app.snapshot.unsynced.total()
             ),
-            INK_PRIMARY,
+            TEXT_PRIMARY,
         ),
         (
             "ONE-WAY LIGHT DELAY",
             format!("{:04.1} MIN", app.snapshot.one_way_light_min),
-            INK_PRIMARY,
+            TEXT_PRIMARY,
         ),
     ];
 
@@ -1436,67 +1356,45 @@ fn render_comms_detail(ui: &mut egui::Ui, app: &mut BiomonApp, theme: CardTheme,
         ui.add_space(gap);
     }
 
-    // Row 2: Queue breakdown + Signal Bars + Recent Crew Input Queue
-    let sig_sz = (row_h * 0.85).min(avail_w * 0.16).clamp(32.0, 160.0);
-    ui.columns(2, |cols| {
-        cols[0].horizontal(|ui| {
-            ui_components::signal_bars(
-                ui,
-                sig_sz,
-                app.snapshot.comms_state == ConnectionState::Online,
-            );
-            ui.add_space(gap);
-            ui.vertical(|ui| {
-                ui_components::stat_card(
-                    ui,
-                    row_h,
-                    "RING BUFFER / SLEEP / DAILY",
-                    &format!(
-                        "{} TEL | {} SLP | {} DLY",
-                        app.snapshot.unsynced.telemetry_frames,
-                        app.snapshot.unsynced.sleep_epochs,
-                        app.snapshot.unsynced.daily_states
-                    ),
-                    INK_PRIMARY,
-                    theme,
-                );
-            });
-        });
+    let tel_str = format!("{} frames", app.snapshot.unsynced.telemetry_frames);
+    let slp_str = format!("{} epochs", app.snapshot.unsynced.sleep_epochs);
+    let dly_str = format!("{} rows", app.snapshot.unsynced.daily_states);
+    let latest_input_str = app
+        .snapshot
+        .recent_inputs
+        .first()
+        .map(|inp| {
+            format!(
+                "{} {} ({}%)",
+                inp.input_type,
+                inp.reference_code.as_deref().unwrap_or("-"),
+                inp.consumption_pct.unwrap_or(100)
+            )
+        })
+        .unwrap_or_else(|| "QUEUE EMPTY".to_string());
 
-        let latest_input_str = app
-            .snapshot
-            .recent_inputs
-            .first()
-            .map(|inp| {
-                format!(
-                    "{} {} ({}%)",
-                    inp.input_type,
-                    inp.reference_code.as_deref().unwrap_or("-"),
-                    inp.consumption_pct.unwrap_or(100)
-                )
-            })
-            .unwrap_or_else(|| "QUEUE EMPTY".to_string());
-        ui_components::stat_card(
-            &mut cols[1],
-            row_h,
-            "LATEST LOGGED CREW INPUT",
-            &latest_input_str,
-            INK_PRIMARY,
-            theme,
+    elevated_card_frame().show(ui, |ui| {
+        sub_metric_grid(
+            ui,
+            &[
+                ("RING BUFFER", &tel_str),
+                ("SLEEP QUEUE", &slp_str),
+                ("DAILY QUEUE", &dly_str),
+                ("LATEST LOG", &latest_input_str),
+            ],
         );
     });
 
     ui.add_space(gap);
 
     if app.mode == AppMode::ViewMode {
-        // Pure read-only telemetry row in ViewMode (keeps tap-anywhere return active)
         ui.columns(2, |cols| {
             ui_components::stat_card(
                 &mut cols[0],
                 row_h,
                 "EARTH–MARS DISTANCE",
                 &format!("{:.3} AU", app.snapshot.earth_mars_au),
-                INK_PRIMARY,
+                TEXT_PRIMARY,
                 theme,
             );
             ui_components::stat_card(
@@ -1504,13 +1402,12 @@ fn render_comms_detail(ui: &mut egui::Ui, app: &mut BiomonApp, theme: CardTheme,
                 row_h,
                 "FRAMES TRANSMITTED",
                 &format!("{} PKTS", app.lan_client.frames_sent()),
-                INK_PRIMARY,
+                TEXT_PRIMARY,
                 theme,
             );
         });
-    } else if narrow {
-        // Row 3 (narrow): 2 buttons + sim controls + stat card
-        ui.columns(2, |cols| {
+    } else {
+        ui.columns(4, |cols| {
             let w0 = cols[0].available_width();
             if ui_components::touch_button(
                 &mut cols[0],
@@ -1533,218 +1430,6 @@ fn render_comms_detail(ui: &mut egui::Ui, app: &mut BiomonApp, theme: CardTheme,
                 "RESTORE LAN"
             } else {
                 "BLACKOUT"
-            };
-            if ui_components::touch_button(
-                &mut cols[1],
-                &ctx,
-                "comms_toggle_link",
-                Vec2::new(w1, row_h),
-                toggle_lbl,
-                "",
-                manual_blackout,
-                CardTheme::INPUT,
-            )
-            .clicked()
-            {
-                let new_state = app.lan_client.toggle_connection_state();
-                app.snapshot.comms_state = new_state;
-                app.snapshot.recompute_derived();
-                app.status_banner = format!("LAN STATE: {}", new_state.label());
-            }
-        });
-        ui.add_space(gap);
-        ui.columns(2, |cols| {
-            let w0 = cols[0].available_width();
-            if ui_components::touch_button(
-                &mut cols[0],
-                &ctx,
-                "comms_rescan_btn",
-                Vec2::new(w0, row_h),
-                "RESCAN LAN",
-                if app.hub_endpoint.starts_with("SEARCHING") {
-                    "SCANNING"
-                } else {
-                    "PROBE"
-                },
-                false,
-                CardTheme::INPUT,
-            )
-            .clicked()
-            {
-                app.rescan_lan();
-            }
-
-            let w1 = cols[1].available_width();
-            if ui_components::touch_button(
-                &mut cols[1],
-                &ctx,
-                "comms_crew_cycle_btn",
-                Vec2::new(w1, row_h),
-                "CREW ID",
-                &format!("{} ({})", app.snapshot.astronaut_id, app.snapshot.callsign),
-                false,
-                CardTheme::INPUT,
-            )
-            .clicked()
-            {
-                app.cycle_crew_identity();
-            }
-        });
-        ui.add_space(gap);
-        ui.columns(2, |cols| {
-            let w0 = cols[0].available_width();
-            if ui_components::touch_button(
-                &mut cols[0],
-                &ctx,
-                "comms_sim_scenario_btn",
-                Vec2::new(w0, row_h),
-                "SIM SCENARIO",
-                app.sim.scenario.label(),
-                false,
-                CardTheme::INPUT,
-            )
-            .clicked()
-            {
-                app.cycle_sim_scenario();
-            }
-
-            let w1 = cols[1].available_width();
-            if ui_components::touch_button(
-                &mut cols[1],
-                &ctx,
-                "comms_sim_toggle_btn",
-                Vec2::new(w1, row_h),
-                "1HZ SIM",
-                if app.sim.enabled { "ON" } else { "PAUSED" },
-                app.sim.enabled,
-                CardTheme::INPUT,
-            )
-            .clicked()
-            {
-                app.toggle_sim_enabled();
-            }
-        });
-        ui.add_space(gap);
-        ui.add_space(gap);
-        let is_hotspot_preset =
-            app.lan_client.hub_override().as_deref() == Some("192.168.137.1:7878");
-        let is_auto = app.lan_client.hub_override().is_none();
-        ui.columns(2, |cols| {
-            let w0 = cols[0].available_width();
-            if ui_components::touch_button(
-                &mut cols[0],
-                &ctx,
-                "comms_hotspot_preset_narrow",
-                Vec2::new(w0, row_h),
-                "HOTSPOT AP",
-                "192.168.137.1",
-                is_hotspot_preset,
-                CardTheme::INPUT,
-            )
-            .clicked()
-            {
-                app.toggle_hotspot_preset();
-            }
-
-            let w1 = cols[1].available_width();
-            if ui_components::touch_button(
-                &mut cols[1],
-                &ctx,
-                "comms_auto_lan_narrow",
-                Vec2::new(w1, row_h),
-                "AUTO LAN",
-                "SCAN",
-                is_auto,
-                CardTheme::INPUT,
-            )
-            .clicked()
-            {
-                app.apply_hub_override(None);
-            }
-        });
-        ui.add_space(gap);
-        ui.columns(2, |cols| {
-            let input_box_w = cols[0].available_width();
-            cols[0].allocate_ui_with_layout(
-                Vec2::new(input_box_w, row_h),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    egui::Frame::NONE
-                        .fill(BG_PRIMARY)
-                        .stroke(Stroke::new(2.5, OUTLINE_INPUT))
-                        .corner_radius(CornerRadius::same(7))
-                        .inner_margin(egui::Margin::symmetric(8, 6))
-                        .show(ui, |ui| {
-                            ui.set_min_size(Vec2::new(
-                                (input_box_w - 18.0).max(60.0),
-                                (row_h - 14.0).max(26.0),
-                            ));
-                            ui.add(
-                                egui::TextEdit::singleline(&mut app.hub_addr_input)
-                                    .hint_text("192.168.137.1:7878")
-                                    .frame(egui::Frame::NONE)
-                                    .desired_width(f32::INFINITY)
-                                    .font(FontId::new(
-                                        (row_h * 0.34).clamp(13.0, 19.0),
-                                        FontFamily::Monospace,
-                                    ))
-                                    .text_color(INK_PRIMARY),
-                            );
-                        });
-                },
-            );
-
-            let w1 = cols[1].available_width();
-            if ui_components::touch_button(
-                &mut cols[1],
-                &ctx,
-                "comms_connect_ip_narrow",
-                Vec2::new(w1, row_h),
-                "CONNECT IP",
-                "MANUAL",
-                false,
-                CardTheme::INPUT,
-            )
-            .clicked()
-            {
-                let v = app.hub_addr_input.clone();
-                app.apply_hub_override(Some(&v));
-            }
-        });
-        ui.add_space(gap);
-        ui_components::stat_card(
-            ui,
-            row_h,
-            "FRAMES TRANSMITTED",
-            &format!("{} PKTS", app.lan_client.frames_sent()),
-            INK_PRIMARY,
-            theme,
-        );
-    } else {
-        // Row 3: Interactive Sync / Link Test / LAN Rescan / Crew ID in InputMode
-        ui.columns(4, |cols| {
-            let w0 = cols[0].available_width();
-            if ui_components::touch_button(
-                &mut cols[0],
-                &ctx,
-                "comms_flush_btn",
-                Vec2::new(w0, row_h),
-                "FLUSH & SYNC",
-                &format!("{} REC", app.snapshot.unsynced.total()),
-                false,
-                CardTheme::INPUT,
-            )
-            .clicked()
-            {
-                app.sync_queued_packets();
-            }
-
-            let w1 = cols[1].available_width();
-            let manual_blackout = app.lan_client.is_manual_blackout();
-            let toggle_lbl = if manual_blackout {
-                "RESTORE LAN LINK"
-            } else {
-                "SIMULATE BLACKOUT"
             };
             if ui_components::touch_button(
                 &mut cols[1],
@@ -1800,7 +1485,9 @@ fn render_comms_detail(ui: &mut egui::Ui, app: &mut BiomonApp, theme: CardTheme,
                 app.cycle_crew_identity();
             }
         });
+
         ui.add_space(gap);
+
         ui.columns(3, |cols| {
             let w0 = cols[0].available_width();
             if ui_components::touch_button(
@@ -1824,7 +1511,11 @@ fn render_comms_detail(ui: &mut egui::Ui, app: &mut BiomonApp, theme: CardTheme,
                 &ctx,
                 "comms_sim_toggle_btn",
                 Vec2::new(w1, row_h),
-                if app.sim.enabled { "1HZ SIM: ON" } else { "1HZ SIM: OFF" },
+                if app.sim.enabled {
+                    "1HZ SIM: ON"
+                } else {
+                    "1HZ SIM: OFF"
+                },
                 app.sim.scenario.label(),
                 app.sim.enabled,
                 CardTheme::INPUT,
@@ -1839,11 +1530,13 @@ fn render_comms_detail(ui: &mut egui::Ui, app: &mut BiomonApp, theme: CardTheme,
                 row_h,
                 "FRAMES TRANSMITTED",
                 &format!("{} PKTS", app.lan_client.frames_sent()),
-                INK_PRIMARY,
+                TEXT_PRIMARY,
                 theme,
             );
         });
+
         ui.add_space(gap);
+
         let is_hotspot_preset =
             app.lan_client.hub_override().as_deref() == Some("192.168.137.1:7878");
         let is_auto = app.lan_client.hub_override().is_none();
@@ -1867,28 +1560,25 @@ fn render_comms_detail(ui: &mut egui::Ui, app: &mut BiomonApp, theme: CardTheme,
             let w1 = cols[1].available_width();
             cols[1].allocate_ui_with_layout(
                 Vec2::new(w1, row_h),
-                egui::Layout::left_to_right(egui::Align::Center),
+                Layout::left_to_right(Align::Center),
                 |ui| {
                     egui::Frame::NONE
-                        .fill(BG_PRIMARY)
-                        .stroke(Stroke::new(2.5, OUTLINE_INPUT))
-                        .corner_radius(CornerRadius::same(7))
-                        .inner_margin(egui::Margin::symmetric(8, 6))
+                        .fill(BG_ELEVATED)
+                        .stroke(Stroke::new(1.0, BORDER_FOCUS))
+                        .corner_radius(CornerRadius::same(4))
+                        .inner_margin(Margin::symmetric(8, 5))
                         .show(ui, |ui| {
                             ui.set_min_size(Vec2::new(
-                                (w1 - 18.0).max(80.0),
-                                (row_h - 14.0).max(26.0),
+                                (w1 - 18.0).max(60.0),
+                                (row_h - 12.0).max(20.0),
                             ));
                             ui.add(
                                 egui::TextEdit::singleline(&mut app.hub_addr_input)
                                     .hint_text("192.168.137.1:7878")
                                     .frame(egui::Frame::NONE)
                                     .desired_width(f32::INFINITY)
-                                    .font(FontId::new(
-                                        (row_h * 0.34).clamp(13.0, 19.0),
-                                        FontFamily::Monospace,
-                                    ))
-                                    .text_color(INK_PRIMARY),
+                                    .font(FontId::new(13.0, FontFamily::Monospace))
+                                    .text_color(TEXT_PRIMARY),
                             );
                         });
                 },
@@ -1930,42 +1620,24 @@ fn render_comms_detail(ui: &mut egui::Ui, app: &mut BiomonApp, theme: CardTheme,
     }
 }
 
-fn render_directive_card(
-    ui: &mut egui::Ui,
-    height: f32,
-    directive: &str,
-    theme: CardTheme,
-    is_alert: bool,
-) {
-    let h = height.max(48.0);
-    let w = ui.available_width().max(48.0);
-    let rect = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover()).0;
-    ui.painter().rect(
-        rect,
-        CornerRadius::same(10),
-        theme.bg,
-        Stroke::new(theme.stroke_width, theme.border),
-        StrokeKind::Inside,
-    );
-    let pad_x = (rect.width() * 0.03).clamp(8.0, 18.0);
-    let pad_y = (rect.height() * 0.12).clamp(6.0, 14.0);
-    let inner = rect.shrink2(Vec2::new(pad_x, pad_y));
-    let lbl_sz = (inner.height() * 0.24).min(inner.width() * 0.04).clamp(10.0, 20.0);
-    let val_sz = (inner.height() * 0.42).min(inner.width() * 0.048).clamp(12.0, 28.0);
-    ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+fn render_directive_card(ui: &mut egui::Ui, directive: &str, is_alert: bool) {
+    elevated_card_frame().show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
         ui.label(
             egui::RichText::new("ACTIVE PROTOCOL DIRECTIVE")
-                .size(lbl_sz)
-                .color(INK_PRIMARY),
+                .font(FontId::proportional(10.0))
+                .color(TEXT_MUTED),
         );
-        ui.add_space((inner.height() * 0.06).clamp(2.0, 8.0));
+        ui.add_space(4.0);
         ui.add(
             egui::Label::new(
                 egui::RichText::new(directive)
-                    .size(val_sz)
-                    .strong()
-                    .monospace()
-                    .color(if is_alert { OUTLINE_ALERT } else { INK_PRIMARY }),
+                    .font(FontId::monospace(13.0))
+                    .color(if is_alert {
+                        STATUS_CRITICAL
+                    } else {
+                        TEXT_PRIMARY
+                    }),
             )
             .wrap(),
         );
@@ -1974,20 +1646,16 @@ fn render_directive_card(
 
 fn render_hazard_detail(ui: &mut egui::Ui, app: &mut BiomonApp, theme: CardTheme, is_alert: bool) {
     let ctx = ui.ctx().clone();
-    let val_col = if is_alert { OUTLINE_ALERT } else { INK_PRIMARY };
+    let val_col = if is_alert {
+        STATUS_CRITICAL
+    } else {
+        TEXT_PRIMARY
+    };
     let avail_w = ui.available_width();
     let avail_h = ui.available_height();
     let narrow = avail_w < 540.0;
-    let gap = (avail_h * 0.022).clamp(4.0, 12.0);
-    let card_rows = match (app.mode == AppMode::ViewMode, narrow) {
-        (true, true) => 3.0,
-        (true, false) => 2.0,
-        (false, true) => 6.0,
-        (false, false) => 4.0,
-    };
-    let rows_total = card_rows + 0.85;
-    let row_h = ((avail_h - gap * card_rows) / rows_total).max(42.0);
-    let dir_h = (avail_h - (row_h + gap) * card_rows).max(48.0);
+    let gap = 6.0;
+    let row_h = ((avail_h - gap * 5.0) / if narrow { 6.0 } else { 4.5 }).clamp(34.0, 52.0);
 
     let sans_str = app
         .snapshot
@@ -1997,22 +1665,30 @@ fn render_hazard_detail(ui: &mut egui::Ui, app: &mut BiomonApp, theme: CardTheme
         .unwrap_or_else(|| "LOW (24)".to_string());
 
     let top_cards: [(&str, String, Color32); 4] = [
-        ("RADIATION FLUX", format!("{:.2} USV/H", app.snapshot.radiation_usv_hr), val_col),
         (
-            "CABIN CO2 / O2",
-            format!("{:.0} PPM / {:.1}%", app.snapshot.cabin_co2_ppm, app.snapshot.cabin_o2_pct.unwrap_or(20.9)),
+            "RADIATION FLUX",
+            format!("{:.2} uSv/h", app.snapshot.radiation_usv_hr),
             val_col,
         ),
         (
-            "CABIN P / HUMID",
+            "CABIN CO2 / O2",
             format!(
-                "{:.1} KPA / {:.0}%",
+                "{:.0} ppm / {:.1}%",
+                app.snapshot.cabin_co2_ppm,
+                app.snapshot.cabin_o2_pct.unwrap_or(20.9)
+            ),
+            val_col,
+        ),
+        (
+            "CABIN PRESS / HUMID",
+            format!(
+                "{:.1} kPa / {:.0}%",
                 app.snapshot.cabin_pressure_kpa.unwrap_or(101.3),
                 app.snapshot.cabin_humidity_pct.unwrap_or(44.0)
             ),
-            INK_PRIMARY,
+            TEXT_PRIMARY,
         ),
-        ("SANS RISK TIER", sans_str, INK_PRIMARY),
+        ("SANS RISK TIER", sans_str, TEXT_PRIMARY),
     ];
 
     if narrow {
@@ -2045,33 +1721,27 @@ fn render_hazard_detail(ui: &mut egui::Ui, app: &mut BiomonApp, theme: CardTheme
         .count();
 
     if app.mode == AppMode::ViewMode {
-        // Pure read-only view (tap anywhere returns to HUD)
         if let Some(proto) = app.snapshot.protocols.get(sel_idx).cloned() {
-            ui.columns(2, |cols| {
-                ui_components::stat_card(
-                    &mut cols[0],
-                    row_h,
-                    &format!("{} ({})", proto.protocol_id, proto.applicable_phase),
-                    &proto.hazard_category,
-                    INK_PRIMARY,
-                    theme,
-                );
-                ui_components::stat_card(
-                    &mut cols[1],
-                    row_h,
-                    "N2 R-INDEX / OPEN ALERTS",
-                    &format!("R={:.2} | {} OPEN", app.snapshot.blood_n2_idx.unwrap_or(1.08), unack),
-                    if unack > 0 { OUTLINE_ALERT } else { INK_PRIMARY },
-                    theme,
+            elevated_card_frame().show(ui, |ui| {
+                let r_str = format!("{:.2}", app.snapshot.blood_n2_idx.unwrap_or(1.08));
+                let open_str = format!("{} open", unack);
+                sub_metric_grid(
+                    ui,
+                    &[
+                        ("PROTOCOL ID", &proto.protocol_id),
+                        ("APPLICABLE PHASE", &proto.applicable_phase),
+                        ("HAZARD CATEGORY", &proto.hazard_category),
+                        ("N2 R-INDEX", &r_str),
+                        ("LOCAL ALERTS", &open_str),
+                    ],
                 );
             });
             ui.add_space(gap);
-            render_directive_card(ui, dir_h, &proto.immediate_action, theme, is_alert);
+            render_directive_card(ui, &proto.immediate_action, is_alert);
         }
         return;
     }
 
-    // INPUT MODE: Interactive protocol selectors + O2 prebreathe + Ack Alerts
     let proto_cats: Vec<(usize, String)> = app
         .snapshot
         .protocols
@@ -2105,93 +1775,48 @@ fn render_hazard_detail(ui: &mut egui::Ui, app: &mut BiomonApp, theme: CardTheme
     ui.add_space(gap);
 
     if let Some(proto) = app.snapshot.protocols.get(sel_idx).cloned() {
-        if narrow {
-            ui.columns(2, |cols| {
-                let w1 = cols[0].available_width();
-                if ui_components::touch_button(
-                    &mut cols[0],
-                    &ctx,
-                    "prebreathe_step_btn",
-                    Vec2::new(w1, row_h),
-                    "O2 +10M",
-                    &format!("R={:.2}", app.snapshot.blood_n2_idx.unwrap_or(1.08)),
-                    false,
-                    CardTheme::INPUT,
-                )
-                .clicked()
-                {
-                    app.step_prebreathe_washout(600.0);
-                }
-
-                let w2 = cols[1].available_width();
-                if ui_components::touch_button(
-                    &mut cols[1],
-                    &ctx,
-                    "ack_local_alerts_btn",
-                    Vec2::new(w2, row_h),
-                    "ACK ALERTS",
-                    &format!("{} OPEN", unack),
-                    unack > 0,
-                    CardTheme::INPUT,
-                )
-                .clicked()
-                {
-                    app.acknowledge_alerts();
-                }
-            });
-            ui.add_space(gap);
+        ui.columns(3, |cols| {
             ui_components::stat_card(
-                ui,
+                &mut cols[0],
                 row_h,
                 &format!("{} ({})", proto.protocol_id, proto.applicable_phase),
                 &proto.hazard_category,
-                INK_PRIMARY,
+                TEXT_PRIMARY,
                 theme,
             );
-        } else {
-            ui.columns(3, |cols| {
-                ui_components::stat_card(
-                    &mut cols[0],
-                    row_h,
-                    &format!("{} ({})", proto.protocol_id, proto.applicable_phase),
-                    &proto.hazard_category,
-                    INK_PRIMARY,
-                    theme,
-                );
 
-                let w1 = cols[1].available_width();
-                if ui_components::touch_button(
-                    &mut cols[1],
-                    &ctx,
-                    "prebreathe_step_btn",
-                    Vec2::new(w1, row_h),
-                    "O2 PREBREATHE +10M",
-                    &format!("R={:.2}", app.snapshot.blood_n2_idx.unwrap_or(1.08)),
-                    false,
-                    CardTheme::INPUT,
-                )
-                .clicked()
-                {
-                    app.step_prebreathe_washout(600.0);
-                }
+            let w1 = cols[1].available_width();
+            if ui_components::touch_button(
+                &mut cols[1],
+                &ctx,
+                "prebreathe_step_btn",
+                Vec2::new(w1, row_h),
+                "O2 PREBREATHE +10M",
+                &format!("R={:.2}", app.snapshot.blood_n2_idx.unwrap_or(1.08)),
+                false,
+                CardTheme::INPUT,
+            )
+            .clicked()
+            {
+                app.step_prebreathe_washout(600.0);
+            }
 
-                let w2 = cols[2].available_width();
-                if ui_components::touch_button(
-                    &mut cols[2],
-                    &ctx,
-                    "ack_local_alerts_btn",
-                    Vec2::new(w2, row_h),
-                    "ACK LOCAL ALERTS",
-                    &format!("{} OPEN", unack),
-                    unack > 0,
-                    CardTheme::INPUT,
-                )
-                .clicked()
-                {
-                    app.acknowledge_alerts();
-                }
-            });
-        }
+            let w2 = cols[2].available_width();
+            if ui_components::touch_button(
+                &mut cols[2],
+                &ctx,
+                "ack_local_alerts_btn",
+                Vec2::new(w2, row_h),
+                "ACK LOCAL ALERTS",
+                &format!("{} OPEN", unack),
+                unack > 0,
+                CardTheme::INPUT,
+            )
+            .clicked()
+            {
+                app.acknowledge_alerts();
+            }
+        });
 
         ui.add_space(gap);
         ui.columns(2, |cols| {
@@ -2229,6 +1854,6 @@ fn render_hazard_detail(ui: &mut egui::Ui, app: &mut BiomonApp, theme: CardTheme
         });
 
         ui.add_space(gap);
-        render_directive_card(ui, dir_h, &proto.immediate_action, theme, is_alert);
+        render_directive_card(ui, &proto.immediate_action, is_alert);
     }
 }

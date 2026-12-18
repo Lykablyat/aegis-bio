@@ -45,3 +45,8 @@ Thumbs.db
 .vscode/
 .idea/
 .zed/
+
+# Compiled release binaries (distribute via GitHub Releases, not Git)
+builds/
+*.exe
+*.apk

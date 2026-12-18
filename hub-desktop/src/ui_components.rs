@@ -1,35 +1,38 @@
 //! AEGIS-BIO UI Component Kit (`hub-desktop` — Habitat & Flight Surgeon Terminal).
 //!
-//! Utilizes every component and primitive from `ui_components.rs` while strictly enforcing
-//! `DESIGN RULES TO FOLLOW.md`:
-//! - `#F0F0E4` (`240, 240, 228`) primary daylight background (zero dark-mode fills)
-//! - `#0B2027` (`11, 32, 39`) primary ink/letters
-//! - `#4CB944` (`76, 185, 68`) View Mode outline
-//! - `#FF8929` (`255, 137, 41`) Input Mode outline
-//! - `#CD0929` (`205, 9, 41`) Danger / Alert override
-//! - Desktop borders `2.5 px` to `3.5 px`, headers `22.0-28.0 pt`, data labels `15.0-18.0 pt`.
+//! Enforces `DESIGN RULES TO FOLLOW.md` (EVA Visor High-Contrast Telemetry Edition):
+//! - Centralized tokens from `crate::theme`
+//! - Zero nested box clutter (sub-cards and inactive list rows have no `1.0px` box strokes; active rows use `3.0px` left accent bar + `BG_ELEVATED` fill)
+//! - `1.25px` vector strokes (`TEXT_SECONDARY` + semantic signal accents)
+//! - Custom `6.0px` linear range gauges (`telemetry_range_bar`)
 
+use crate::theme::{
+    ACCENT_CYAN, BG_ELEVATED, BG_PANEL, BORDER_FOCUS, BORDER_SUBTLE, STATUS_CRITICAL,
+    STATUS_NOMINAL, STATUS_WARNING, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, TelemetryStatus,
+    telemetry_range_bar,
+};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, FontData, FontDefinitions, FontFamily, FontId,
     Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
 };
 
 pub mod palette {
+    use crate::theme;
     use eframe::egui::Color32;
 
-    pub const BG_PRIMARY: Color32 = Color32::from_rgb(240, 240, 228); // #F0F0E4
-    pub const BG_HOVER: Color32 = Color32::from_rgb(228, 228, 212);
-    pub const BG_ACTIVE: Color32 = Color32::from_rgb(214, 214, 196);
-    pub const TRACK_BG: Color32 = Color32::from_rgb(222, 222, 206);
+    pub const BG_PRIMARY: Color32 = theme::BG_CANVAS;
+    pub const BG_HOVER: Color32 = theme::BG_ELEVATED;
+    pub const BG_ACTIVE: Color32 = theme::BG_ELEVATED;
+    pub const TRACK_BG: Color32 = theme::BG_ELEVATED;
 
-    pub const INK_PRIMARY: Color32 = Color32::from_rgb(11, 32, 39); // #0B2027
-    pub const OUTLINE_VIEW: Color32 = Color32::from_rgb(76, 185, 68); // #4CB944
-    pub const OUTLINE_INPUT: Color32 = Color32::from_rgb(255, 137, 41); // #FF8929
-    pub const OUTLINE_ALERT: Color32 = Color32::from_rgb(205, 9, 41); // #CD0929
+    pub const INK_PRIMARY: Color32 = theme::TEXT_PRIMARY;
+    pub const OUTLINE_VIEW: Color32 = theme::ACCENT_CYAN;
+    pub const OUTLINE_INPUT: Color32 = theme::STATUS_WARNING;
+    pub const OUTLINE_ALERT: Color32 = theme::STATUS_CRITICAL;
 
-    pub const NOMINAL: Color32 = OUTLINE_VIEW;
-    pub const CAUTION: Color32 = OUTLINE_INPUT;
-    pub const CRITICAL: Color32 = OUTLINE_ALERT;
+    pub const NOMINAL: Color32 = theme::STATUS_NOMINAL;
+    pub const CAUTION: Color32 = theme::STATUS_WARNING;
+    pub const CRITICAL: Color32 = theme::STATUS_CRITICAL;
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -37,6 +40,16 @@ pub enum StatusLevel {
     Nominal,
     Caution,
     Critical,
+}
+
+impl From<StatusLevel> for TelemetryStatus {
+    fn from(level: StatusLevel) -> Self {
+        match level {
+            StatusLevel::Nominal => TelemetryStatus::Nominal,
+            StatusLevel::Caution => TelemetryStatus::Warning,
+            StatusLevel::Critical => TelemetryStatus::Critical,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -49,40 +62,40 @@ pub struct CardTheme {
 
 impl CardTheme {
     pub const HEALTH: Self = Self {
-        bg: palette::BG_PRIMARY,
-        hover: palette::BG_HOVER,
-        border: palette::OUTLINE_VIEW,
-        accent: palette::OUTLINE_VIEW,
+        bg: BG_ELEVATED,
+        hover: BG_ELEVATED,
+        border: BORDER_SUBTLE,
+        accent: STATUS_NOMINAL,
     };
     pub const HUB: Self = Self {
-        bg: palette::BG_PRIMARY,
-        hover: palette::BG_HOVER,
-        border: palette::OUTLINE_VIEW,
-        accent: palette::OUTLINE_VIEW,
+        bg: BG_ELEVATED,
+        hover: BG_ELEVATED,
+        border: BORDER_SUBTLE,
+        accent: ACCENT_CYAN,
     };
     pub const COMMS: Self = Self {
-        bg: palette::BG_PRIMARY,
-        hover: palette::BG_HOVER,
-        border: palette::OUTLINE_VIEW,
-        accent: palette::OUTLINE_VIEW,
+        bg: BG_ELEVATED,
+        hover: BG_ELEVATED,
+        border: BORDER_SUBTLE,
+        accent: ACCENT_CYAN,
     };
     pub const HAZARD: Self = Self {
-        bg: palette::BG_PRIMARY,
-        hover: palette::BG_HOVER,
-        border: palette::OUTLINE_VIEW,
-        accent: palette::OUTLINE_VIEW,
+        bg: BG_ELEVATED,
+        hover: BG_ELEVATED,
+        border: BORDER_SUBTLE,
+        accent: STATUS_CRITICAL,
     };
     pub const INPUT: Self = Self {
-        bg: palette::BG_PRIMARY,
-        hover: palette::BG_HOVER,
-        border: palette::OUTLINE_INPUT,
-        accent: palette::OUTLINE_INPUT,
+        bg: BG_ELEVATED,
+        hover: BG_ELEVATED,
+        border: BORDER_SUBTLE,
+        accent: STATUS_WARNING,
     };
     pub const ALERT: Self = Self {
-        bg: palette::BG_PRIMARY,
-        hover: palette::BG_HOVER,
-        border: palette::OUTLINE_ALERT,
-        accent: palette::OUTLINE_ALERT,
+        bg: BG_ELEVATED,
+        hover: BG_ELEVATED,
+        border: BORDER_SUBTLE,
+        accent: STATUS_CRITICAL,
     };
 }
 
@@ -134,7 +147,8 @@ pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     )
 }
 
-/// Geometry-scaled KPI/stat card with monospace value and bottom note (Desktop `3.0 px` border).
+/// Telemetry sub-cell with monospace value and optional bottom note (`BG_ELEVATED` surface shift,
+/// zero nested box stroke, clipped inside cell bounds so text never overflows).
 pub fn stat_card(
     ui: &mut Ui,
     height: f32,
@@ -142,49 +156,39 @@ pub fn stat_card(
     value: &str,
     val_color: Color32,
     note: &str,
-    theme: CardTheme,
+    _theme: CardTheme,
 ) {
     let rect = ui
         .allocate_exact_size(
-            Vec2::new(ui.available_width(), height.max(84.0)),
+            Vec2::new(ui.available_width(), height.max(60.0)),
             Sense::hover(),
         )
         .0;
-    let p = ui.painter();
-    p.rect(
-        rect,
-        CornerRadius::same(8),
-        theme.bg,
-        Stroke::new(3.0, theme.border),
-        StrokeKind::Inside,
-    );
+    let p = ui.painter().with_clip_rect(rect);
+    p.rect_filled(rect, CornerRadius::same(4), BG_ELEVATED);
 
-    let pad = Vec2::new(14.0, 10.0);
+    let pad = Vec2::new(12.0, 8.0);
     let inner = rect.shrink2(pad);
     let has_note = !note.is_empty();
-
-    let lbl_sz = 16.0_f32;
-    let note_sz = 15.0_f32;
-    let chars = value.chars().count().max(1) as f32;
-    let fit_w = inner.width() / (chars * 0.62);
-    let val_room = inner.height() - lbl_sz - if has_note { note_sz } else { 0.0 } - 6.0;
-    let val_sz = (val_room * 0.88).min(fit_w).clamp(18.0, 32.0);
 
     p.text(
         inner.left_top(),
         Align2::LEFT_TOP,
-        label,
-        FontId::proportional(lbl_sz),
-        palette::INK_PRIMARY,
+        label.to_uppercase(),
+        FontId::proportional(10.0),
+        TEXT_MUTED,
     );
-    let val_y = inner.top()
-        + lbl_sz
-        + (inner.height() - lbl_sz - if has_note { note_sz } else { 0.0 }) * 0.5;
+    let val_y = if has_note {
+        inner.center().y - 1.0
+    } else {
+        inner.bottom() - 10.0
+    };
+    let val_font_sz = if value.len() > 22 { 14.0 } else { 17.0 };
     p.text(
         Pos2::new(inner.left(), val_y),
         Align2::LEFT_CENTER,
         value,
-        FontId::monospace(val_sz),
+        FontId::monospace(val_font_sz),
         val_color,
     );
     if has_note {
@@ -192,13 +196,14 @@ pub fn stat_card(
             inner.left_bottom(),
             Align2::LEFT_BOTTOM,
             note,
-            FontId::monospace(note_sz),
-            palette::INK_PRIMARY,
+            FontId::monospace(11.0),
+            TEXT_SECONDARY,
         );
     }
 }
 
-/// Touch-friendly responsive button with left title and right monospace tag (`3.0 px` semantic border).
+/// Interactive telemetry list/control button: flat against panel when inactive;
+/// `BG_ELEVATED` surface fill + `3.0px` left accent bar when selected (zero nested box clutter).
 pub fn touch_button(
     ui: &mut Ui,
     anim_key: impl std::hash::Hash + std::fmt::Debug,
@@ -208,7 +213,7 @@ pub fn touch_button(
     selected: bool,
     theme: CardTheme,
 ) -> egui::Response {
-    let desired = Vec2::new(ui.available_width(), height.max(38.0));
+    let desired = Vec2::new(ui.available_width(), height.max(30.0));
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -217,47 +222,52 @@ pub fn touch_button(
     let h_t = ui
         .ctx()
         .animate_bool_with_time(anim_id, resp.hovered(), 0.08);
-    let (bg, border) = if selected {
-        (palette::BG_ACTIVE, palette::OUTLINE_INPUT)
+    let accent = theme.accent;
+    let bg = if selected {
+        BG_ELEVATED
     } else {
-        (
-            lerp_color(theme.bg, theme.hover, h_t),
-            lerp_color(theme.border, theme.accent, h_t * 0.7),
-        )
+        lerp_color(BG_PANEL, BG_ELEVATED, h_t)
     };
 
-    let inset = (desired.y * 0.24).clamp(10.0, 18.0);
-    let left_sz = (desired.y * 0.38).clamp(16.0, 22.0);
-    let right_sz = (left_sz * 0.88).clamp(15.0, 18.0);
-
-    let p = ui.painter();
-    p.rect(
-        rect,
-        CornerRadius::same(7),
-        bg,
-        Stroke::new(3.0, border),
-        StrokeKind::Inside,
-    );
+    let inset = 12.0;
+    let p = ui.painter().with_clip_rect(rect);
+    p.rect_filled(rect, CornerRadius::same(4), bg);
+    if selected {
+        let bar = Rect::from_min_max(rect.min, Pos2::new(rect.left() + 3.0, rect.bottom()));
+        p.rect_filled(bar, CornerRadius::same(2), accent);
+    } else if resp.hovered() {
+        p.rect_stroke(
+            rect,
+            CornerRadius::same(4),
+            Stroke::new(1.0, BORDER_FOCUS),
+            StrokeKind::Inside,
+        );
+    }
     p.text(
         Pos2::new(rect.left() + inset, rect.center().y),
         Align2::LEFT_CENTER,
         left,
-        FontId::proportional(left_sz),
-        palette::INK_PRIMARY,
+        FontId::proportional(12.0),
+        if selected {
+            TEXT_PRIMARY
+        } else {
+            TEXT_SECONDARY
+        },
     );
     if !right.is_empty() {
         p.text(
             Pos2::new(rect.right() - inset, rect.center().y),
             Align2::RIGHT_CENTER,
             right,
-            FontId::monospace(right_sz),
-            palette::INK_PRIMARY,
+            FontId::monospace(11.0),
+            if selected { accent } else { TEXT_MUTED },
         );
     }
     resp
 }
 
-/// Desktop progress-bar control (e.g. Habitat Display / Sim Intensity `25%–175%`).
+/// Interactive linear range control using a `6.0px` recessed track and `2.0px` position tick
+/// (never uses `egui::Slider`, zero nested box border).
 pub fn progress_slider(
     ui: &mut Ui,
     height: f32,
@@ -265,53 +275,78 @@ pub fn progress_slider(
     value: u16,
     lo: u16,
     hi: u16,
-    theme: CardTheme,
+    _theme: CardTheme,
 ) -> Option<u16> {
     let (rect, resp) = ui.allocate_exact_size(
-        Vec2::new(ui.available_width(), height.max(46.0)),
+        Vec2::new(ui.available_width(), height.max(40.0)),
         Sense::click_and_drag(),
     );
     if resp.hovered() || resp.dragged() {
         ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
     }
     let p = ui.painter();
-    p.rect(
-        rect,
-        CornerRadius::same(8),
-        theme.bg,
-        Stroke::new(3.0, palette::OUTLINE_INPUT),
+    p.rect_filled(rect, CornerRadius::same(4), BG_ELEVATED);
+    if resp.hovered() || resp.dragged() {
+        p.rect_stroke(
+            rect,
+            CornerRadius::same(4),
+            Stroke::new(1.0, BORDER_FOCUS),
+            StrokeKind::Inside,
+        );
+    }
+
+    let inner = rect.shrink2(Vec2::new(10.0, 6.0));
+    p.text(
+        inner.left_top(),
+        Align2::LEFT_TOP,
+        label.to_uppercase(),
+        FontId::proportional(10.0),
+        TEXT_MUTED,
+    );
+    p.text(
+        inner.right_top(),
+        Align2::RIGHT_TOP,
+        format!("{value}%"),
+        FontId::monospace(13.0),
+        TEXT_PRIMARY,
+    );
+
+    let track = Rect::from_min_max(
+        Pos2::new(inner.left(), inner.bottom() - 8.0),
+        Pos2::new(inner.right(), inner.bottom() - 2.0),
+    );
+    let frac = (value.clamp(lo, hi) - lo) as f32 / (hi - lo).max(1) as f32;
+
+    // 6.0px recessed track + 25% alpha nominal zone + 2.0px crisp vertical marker tick
+    p.rect_filled(track, CornerRadius::same(3), BG_PANEL);
+    p.rect_stroke(
+        track,
+        CornerRadius::same(3),
+        Stroke::new(1.0, BORDER_SUBTLE),
         StrokeKind::Inside,
     );
-
-    let pad = 6.0;
-    let track = rect.shrink(pad);
-    let frac = (value.clamp(lo, hi) - lo) as f32 / (hi - lo).max(1) as f32;
-    let fill = Rect::from_min_max(
+    let nom_band = Rect::from_min_max(
         track.min,
-        Pos2::new(track.left() + track.width() * frac, track.bottom()),
+        Pos2::new(track.left() + track.width() * 0.65, track.bottom()),
+    );
+    p.rect_filled(
+        nom_band,
+        CornerRadius::same(1),
+        Color32::from_rgba_unmultiplied(
+            STATUS_NOMINAL.r(),
+            STATUS_NOMINAL.g(),
+            STATUS_NOMINAL.b(),
+            64,
+        ),
     );
 
-    p.rect_filled(track, CornerRadius::same(5), palette::TRACK_BG);
-    p.rect_filled(
-        fill,
-        CornerRadius::same(5),
-        palette::OUTLINE_INPUT.gamma_multiply(0.32),
-    );
     let hx = track.left() + track.width() * frac;
     p.line_segment(
         [
-            Pos2::new(hx, rect.top() + 3.0),
-            Pos2::new(hx, rect.bottom() - 3.0),
+            Pos2::new(hx, track.top() - 3.0),
+            Pos2::new(hx, track.bottom() + 3.0),
         ],
-        Stroke::new(3.0, palette::INK_PRIMARY),
-    );
-
-    p.text(
-        Pos2::new(track.left() + 12.0, track.center().y),
-        Align2::LEFT_CENTER,
-        format!("{label}  {value}%"),
-        FontId::monospace(16.0),
-        palette::INK_PRIMARY,
+        Stroke::new(2.0, TEXT_PRIMARY),
     );
 
     if let Some(pos) = resp.interact_pointer_pos()
@@ -327,60 +362,38 @@ pub fn progress_slider(
     None
 }
 
-/// Redundant geometric status indicator (Circle / Triangle / Square) for colorblind safety.
+/// Compact semantic status indicator (`6.0px` filled status dot + `11.0px` monospace label).
 pub fn status_badge(ui: &mut Ui, level: StatusLevel, label: &str) {
-    let col = match level {
-        StatusLevel::Nominal => palette::NOMINAL,
-        StatusLevel::Caution => palette::CAUTION,
-        StatusLevel::Critical => palette::CRITICAL,
-    };
+    let status = TelemetryStatus::from(level);
+    let col = status.color();
     ui.horizontal(|ui| {
-        let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-        let c = r.center();
-        let p = ui.painter();
-        match level {
-            StatusLevel::Nominal => {
-                p.circle_filled(c, 6.0, col);
-                p.circle_stroke(c, 6.0, Stroke::new(1.5, palette::INK_PRIMARY));
-            }
-            StatusLevel::Caution => {
-                p.add(Shape::convex_polygon(
-                    vec![
-                        Pos2::new(c.x, c.y - 6.5),
-                        Pos2::new(c.x + 6.5, c.y + 5.5),
-                        Pos2::new(c.x - 6.5, c.y + 5.5),
-                    ],
-                    col,
-                    Stroke::new(1.5, palette::INK_PRIMARY),
-                ));
-            }
-            StatusLevel::Critical => {
-                let sq = Rect::from_center_size(c, Vec2::splat(12.0));
-                p.rect(
-                    sq,
-                    CornerRadius::same(2),
-                    col,
-                    Stroke::new(1.5, palette::INK_PRIMARY),
-                    StrokeKind::Inside,
-                );
-            }
-        }
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+        ui.painter().circle_filled(r.center(), 3.0, col);
         ui.label(
-            RichText::new(label)
-                .font(heading_font(16.0))
-                .strong()
-                .color(palette::INK_PRIMARY),
+            RichText::new(label.to_uppercase())
+                .font(FontId::monospace(11.0))
+                .color(col),
         );
     });
 }
 
-/// Safe corridor bar (e.g. heart rate within phase min/max).
-/// Maps `val` across the extended range `[lo - span*0.35, hi + span*0.35]` so the safe
-/// band `[lo, hi]` occupies the central ~59% of the bar and out-of-corridor values
-/// visibly move into the outer warning regions.
-pub fn corridor_bar(ui: &mut Ui, width: f32, val: f32, lo: f32, hi: f32, marker_col: Color32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 18.0), Sense::hover());
-    paint_corridor_bar(ui.painter(), rect, val, lo, hi, marker_col);
+/// Safe corridor bar delegated to the custom `6.0px`-tall `telemetry_range_bar` primitive.
+pub fn corridor_bar(ui: &mut Ui, _width: f32, val: f32, lo: f32, hi: f32, _marker_col: Color32) {
+    let span = (hi - lo).max(1.0);
+    let ext_lo = lo - span * 0.35;
+    let ext_hi = hi + span * 0.35;
+    let ext_span = (ext_hi - ext_lo).max(1.0);
+
+    let safe_start_frac = ((lo - ext_lo) / ext_span).clamp(0.0, 1.0);
+    let safe_end_frac = ((hi - ext_lo) / ext_span).clamp(safe_start_frac, 1.0);
+    let norm = ((val - ext_lo) / ext_span).clamp(0.0, 1.0);
+    let status = if val < lo || val > hi {
+        TelemetryStatus::Critical
+    } else {
+        TelemetryStatus::Nominal
+    };
+    telemetry_range_bar(ui, norm, safe_start_frac..=safe_end_frac, status);
 }
 
 pub fn paint_corridor_bar(
@@ -389,18 +402,15 @@ pub fn paint_corridor_bar(
     val: f32,
     lo: f32,
     hi: f32,
-    marker_col: Color32,
+    _marker_col: Color32,
 ) {
     let width = rect.width().max(24.0);
-    let track = Rect::from_min_size(
-        Pos2::new(rect.left(), rect.center().y - 4.5),
-        Vec2::new(width, 9.0),
-    );
-    p.rect(
+    let track = Rect::from_center_size(rect.center(), Vec2::new(width, 6.0));
+    p.rect_filled(track, CornerRadius::same(3), BG_ELEVATED);
+    p.rect_stroke(
         track,
-        CornerRadius::same(4),
-        palette::TRACK_BG,
-        Stroke::new(1.5, palette::INK_PRIMARY),
+        CornerRadius::same(3),
+        Stroke::new(1.0, BORDER_SUBTLE),
         StrokeKind::Inside,
     );
 
@@ -413,34 +423,51 @@ pub fn paint_corridor_bar(
     let safe_end_frac = ((hi - ext_lo) / ext_span).clamp(0.0, 1.0);
 
     let safe_rect = Rect::from_min_size(
-        Pos2::new(track.left() + width * safe_start_frac, track.top() + 1.5),
+        Pos2::new(track.left() + width * safe_start_frac, track.top()),
         Vec2::new(width * (safe_end_frac - safe_start_frac), 6.0),
     );
-    p.rect_filled(safe_rect, CornerRadius::same(3), palette::OUTLINE_VIEW);
+    let band_col = Color32::from_rgba_unmultiplied(
+        STATUS_NOMINAL.r(),
+        STATUS_NOMINAL.g(),
+        STATUS_NOMINAL.b(),
+        64,
+    );
+    p.rect_filled(safe_rect, CornerRadius::same(1), band_col);
 
     let norm = ((val - ext_lo) / ext_span).clamp(0.02, 0.98);
-    let marker = Pos2::new(track.left() + width * norm, track.center().y);
-    p.circle_filled(marker, 6.5, marker_col);
-    p.circle_stroke(marker, 6.5, Stroke::new(1.8, palette::INK_PRIMARY));
+    let marker_x = track.left() + width * norm;
+    let marker_col = if val < lo || val > hi {
+        STATUS_CRITICAL
+    } else {
+        TEXT_PRIMARY
+    };
+    p.line_segment(
+        [
+            Pos2::new(marker_x, track.top() - 3.0),
+            Pos2::new(marker_x, track.bottom() + 3.0),
+        ],
+        Stroke::new(2.0, marker_col),
+    );
 }
 
-/// 4-bar telemetry signal strength icon.
+/// 4-bar telemetry signal strength icon (`1.25px` stroke weight, `48x48px` max desktop).
 pub fn signal_bars(ui: &mut Ui, size: f32, online: bool) {
-    let s = size / 30.0;
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    let clamped_sz = size.min(48.0);
+    let s = clamped_sz / 30.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(clamped_sz), Sense::hover());
     let p = ui.painter();
     let active = if online { 4 } else { 1 };
     let col = if online {
-        palette::INK_PRIMARY
+        STATUS_NOMINAL
     } else {
-        palette::CRITICAL
+        STATUS_CRITICAL
     };
     for i in 0..4 {
         let h = (6.0 + (i as f32) * 5.0) * s;
         let x = rect.left() + 2.0 * s + (i as f32) * 7.0 * s;
         let bar = Rect::from_min_size(
             Pos2::new(x, rect.bottom() - 3.0 * s - h),
-            Vec2::new(4.5 * s, h),
+            Vec2::new(4.2 * s, h),
         );
         if i < active {
             p.rect_filled(bar, CornerRadius::same(1), col);
@@ -448,87 +475,67 @@ pub fn signal_bars(ui: &mut Ui, size: f32, online: bool) {
             p.rect_stroke(
                 bar,
                 CornerRadius::same(1),
-                Stroke::new(1.5, palette::INK_PRIMARY),
+                Stroke::new(1.25, TEXT_SECONDARY),
                 StrokeKind::Inside,
             );
         }
     }
 }
 
-/// Rotating vector compass dial (`>= 15.0 pt` cardinal labels on Desktop).
+/// Rotating vector compass dial (`1.25px` stroke weight, `48x48px` max desktop).
 pub fn compass_dial(ui: &mut Ui, size: f32, heading_deg: f32, target_deg: f32, color: Color32) {
-    let s = size / 68.0;
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    let clamped_sz = size.min(48.0);
+    let s = clamped_sz / 68.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(clamped_sz), Sense::hover());
     let c = rect.center();
-    let r = size * 0.44;
+    let r = clamped_sz * 0.44;
     let p = ui.painter();
 
-    p.circle(
-        c,
-        r,
-        palette::BG_PRIMARY,
-        Stroke::new(2.5, palette::INK_PRIMARY),
-    );
+    p.circle(c, r, BG_PANEL, Stroke::new(1.25, TEXT_SECONDARY));
     for k in 0..12 {
         let ang = (k as f32) * (std::f32::consts::TAU / 12.0);
         let d = Vec2::new(ang.sin(), -ang.cos());
         let len = if k % 3 == 0 { 5.5 * s } else { 2.8 * s };
-        p.line_segment(
-            [c + d * (r - len), c + d * r],
-            Stroke::new(1.6, palette::INK_PRIMARY),
-        );
+        let col = if k == 0 { ACCENT_CYAN } else { TEXT_SECONDARY };
+        p.line_segment([c + d * (r - len), c + d * r], Stroke::new(1.25, col));
     }
-    for (lbl, deg) in [("N", 0.0_f32), ("E", 90.0), ("S", 180.0), ("W", 270.0)] {
-        let rad = (deg - heading_deg).to_radians();
-        let pos = c + Vec2::new(rad.sin(), -rad.cos()) * (r - 12.0 * s);
-        let col = if lbl == "N" {
-            palette::OUTLINE_INPUT
-        } else {
-            palette::INK_PRIMARY
-        };
-        p.text(
-            pos,
-            Align2::CENTER_CENTER,
-            lbl,
-            FontId::monospace(15.0),
-            col,
-        );
-    }
+
     let rel = (target_deg - heading_deg).to_radians();
     let dir = Vec2::new(rel.sin(), -rel.cos());
     let tip = c + dir * (r * 0.72);
     let perp = Vec2::new(-dir.y, dir.x);
-    p.line_segment([c - dir * (r * 0.25), tip], Stroke::new(2.4 * s, color));
+    p.line_segment([c - dir * (r * 0.25), tip], Stroke::new(1.25, color));
     p.add(Shape::convex_polygon(
         vec![
             tip,
-            tip - dir * (6.5 * s) + perp * (4.5 * s),
-            tip - dir * (6.5 * s) - perp * (4.5 * s),
+            tip - dir * (6.5 * s) + perp * (4.0 * s),
+            tip - dir * (6.5 * s) - perp * (4.0 * s),
         ],
         color,
-        Stroke::new(1.5, palette::INK_PRIMARY),
+        Stroke::new(1.25, color),
     ));
-    p.circle_filled(c, 3.0 * s, palette::INK_PRIMARY);
+    p.circle_filled(c, 2.0, TEXT_PRIMARY);
 }
 
-/// 5-zone procedural vector spacesuit diagram (`[helmet, torso, scrubber, gloves, shield]`).
+/// 5-zone procedural vector spacesuit diagram (`[helmet, torso, scrubber, gloves, shield]`, `1.25px` strokes, `48x48px` max desktop).
 pub fn suit_schematic(ui: &mut Ui, height: f32, zone_colors: [Color32; 5]) {
-    let s = height / 130.0;
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(115.0 * s, height), Sense::hover());
+    let clamped_h = height.min(48.0);
+    let s = clamped_h / 130.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(115.0 * s, clamped_h), Sense::hover());
     let p = ui.painter();
     let cx = rect.center().x;
     let top = rect.top() + 8.0 * s;
 
-    p.circle_stroke(rect.center(), 56.0 * s, Stroke::new(2.0, zone_colors[4]));
+    p.circle_stroke(rect.center(), 56.0 * s, Stroke::new(1.25, zone_colors[4]));
     let pack = Rect::from_min_size(
         Pos2::new(cx - 28.0 * s, top + 34.0 * s),
         Vec2::new(10.0 * s, 38.0 * s),
     );
     p.rect(
         pack,
-        CornerRadius::same(3),
-        palette::BG_HOVER,
-        Stroke::new(2.0, zone_colors[2]),
+        CornerRadius::same(2),
+        BG_ELEVATED,
+        Stroke::new(1.25, zone_colors[2]),
         StrokeKind::Inside,
     );
 
@@ -536,16 +543,17 @@ pub fn suit_schematic(ui: &mut Ui, height: f32, zone_colors: [Color32; 5]) {
     p.circle(
         head_c,
         15.0 * s,
-        palette::BG_PRIMARY,
-        Stroke::new(2.2, zone_colors[0]),
+        BG_PANEL,
+        Stroke::new(1.25, zone_colors[0]),
     );
-    p.rect_filled(
+    p.rect_stroke(
         Rect::from_center_size(
             Pos2::new(cx + 2.0 * s, head_c.y),
             Vec2::new(16.0 * s, 9.5 * s),
         ),
-        CornerRadius::same(3),
-        zone_colors[0],
+        CornerRadius::same(2),
+        Stroke::new(1.25, zone_colors[0]),
+        StrokeKind::Inside,
     );
 
     let torso = Rect::from_min_size(
@@ -554,12 +562,12 @@ pub fn suit_schematic(ui: &mut Ui, height: f32, zone_colors: [Color32; 5]) {
     );
     p.rect(
         torso,
-        CornerRadius::same(6),
-        palette::BG_HOVER,
-        Stroke::new(2.2, zone_colors[1]),
+        CornerRadius::same(3),
+        BG_ELEVATED,
+        Stroke::new(1.25, zone_colors[1]),
         StrokeKind::Inside,
     );
-    p.circle_filled(torso.center(), 4.5 * s, zone_colors[1]);
+    p.circle_filled(torso.center(), (3.0 * s).max(2.0), zone_colors[1]);
 
     for sign in [-1.0_f32, 1.0_f32] {
         let shoulder = Pos2::new(
@@ -571,14 +579,14 @@ pub fn suit_schematic(ui: &mut Ui, height: f32, zone_colors: [Color32; 5]) {
             torso.top() + 5.0 * s,
         );
         let hand = Pos2::new(shoulder.x + sign * 12.0 * s, torso.top() + 30.0 * s);
-        p.line_segment([shoulder, hand], Stroke::new(4.2 * s, zone_colors[1]));
-        p.circle_filled(hand, 4.5 * s, zone_colors[3]);
+        p.line_segment([shoulder, hand], Stroke::new(1.25, zone_colors[1]));
+        p.circle_stroke(hand, (3.5 * s).max(2.0), Stroke::new(1.25, zone_colors[3]));
         p.line_segment(
             [
                 Pos2::new(cx + sign * 8.0 * s, torso.bottom()),
                 Pos2::new(cx + sign * 10.0 * s, torso.bottom() + 34.0 * s),
             ],
-            Stroke::new(5.2 * s, zone_colors[1]),
+            Stroke::new(1.25, zone_colors[1]),
         );
     }
 }

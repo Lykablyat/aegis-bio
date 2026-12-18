@@ -1,3 +1,4 @@
+use crate::theme::TEXT_SECONDARY;
 use eframe::egui::{
     self, Color32, CornerRadius, Pos2, Rect, Stroke, StrokeKind, Vec2, epaint::PathShape,
 };
@@ -14,7 +15,7 @@ pub fn draw_heart_icon(
 ) {
     let freq_hz = (bpm.max(30) as f64) / 60.0;
     let pulse = (time_sec * freq_hz * std::f64::consts::TAU).sin() as f32;
-    let scale = 1.0 + 0.15 * pulse;
+    let scale = 1.0 + 0.12 * pulse;
     let r = base_radius * scale;
 
     let steps = 32;
@@ -29,11 +30,11 @@ pub fn draw_heart_icon(
         ));
     }
 
-    let stroke = Stroke::new((base_radius * 0.14).clamp(1.8, 3.5), color);
+    let stroke = Stroke::new(1.25, color);
     if filled {
         painter.add(egui::Shape::Path(PathShape::convex_polygon(
             points.clone(),
-            color.gamma_multiply(0.16),
+            color.gamma_multiply(0.12),
             Stroke::NONE,
         )));
     }
@@ -47,8 +48,7 @@ pub fn draw_compass_icon(
     color: Color32,
     heading_deg: f32,
 ) {
-    let stroke_w = (radius * 0.13).clamp(1.8, 3.5);
-    painter.circle_stroke(center, radius, Stroke::new(stroke_w, color));
+    painter.circle_stroke(center, radius, Stroke::new(1.25, TEXT_SECONDARY));
 
     let rad = heading_deg.to_radians();
     let fwd = Vec2::new(rad.sin(), -rad.cos());
@@ -61,13 +61,12 @@ pub fn draw_compass_icon(
 
     painter.add(egui::Shape::Path(PathShape::convex_polygon(
         vec![tip, right_wing, notch, left_wing],
-        color,
-        Stroke::new(1.2, color),
+        color.gamma_multiply(0.18),
+        Stroke::new(1.25, color),
     )));
 }
 
 pub fn draw_shield_icon(painter: &egui::Painter, center: Pos2, radius: f32, color: Color32) {
-    let stroke_w = (radius * 0.14).clamp(1.8, 3.5);
     let points = vec![
         Pos2::new(center.x, center.y - radius * 0.92),
         Pos2::new(center.x + radius * 0.82, center.y - radius * 0.56),
@@ -78,19 +77,18 @@ pub fn draw_shield_icon(painter: &egui::Painter, center: Pos2, radius: f32, colo
     ];
     painter.add(egui::Shape::Path(PathShape::closed_line(
         points,
-        Stroke::new(stroke_w, color),
+        Stroke::new(1.25, color),
     )));
 }
 
 pub fn draw_hazard_icon(painter: &egui::Painter, center: Pos2, radius: f32, color: Color32) {
-    let stroke_w = (radius * 0.14).clamp(1.8, 3.5);
     let top = Pos2::new(center.x, center.y - radius * 0.88);
     let br = Pos2::new(center.x + radius * 0.92, center.y + radius * 0.74);
     let bl = Pos2::new(center.x - radius * 0.92, center.y + radius * 0.74);
 
     painter.add(egui::Shape::Path(PathShape::closed_line(
         vec![top, br, bl],
-        Stroke::new(stroke_w, color),
+        Stroke::new(1.25, color),
     )));
 
     painter.line_segment(
@@ -98,17 +96,12 @@ pub fn draw_hazard_icon(painter: &egui::Painter, center: Pos2, radius: f32, colo
             Pos2::new(center.x, center.y - radius * 0.30),
             Pos2::new(center.x, center.y + radius * 0.25),
         ],
-        Stroke::new(stroke_w * 1.1, color),
+        Stroke::new(1.25, color),
     );
-    painter.circle_filled(
-        Pos2::new(center.x, center.y + radius * 0.48),
-        (stroke_w * 0.65).max(1.8),
-        color,
-    );
+    painter.circle_filled(Pos2::new(center.x, center.y + radius * 0.48), 1.5, color);
 }
 
 pub fn draw_droplet_icon(painter: &egui::Painter, center: Pos2, radius: f32, color: Color32) {
-    let stroke_w = (radius * 0.14).clamp(1.8, 3.5);
     let mut points = Vec::new();
     points.push(Pos2::new(center.x, center.y - radius * 0.95));
 
@@ -123,7 +116,7 @@ pub fn draw_droplet_icon(painter: &egui::Painter, center: Pos2, radius: f32, col
 
     painter.add(egui::Shape::Path(PathShape::closed_line(
         points,
-        Stroke::new(stroke_w, color),
+        Stroke::new(1.25, color),
     )));
 }
 
@@ -133,16 +126,14 @@ pub fn draw_nutrition_crate_icon(
     radius: f32,
     color: Color32,
 ) {
-    let stroke_w = (radius * 0.13).clamp(1.8, 3.5);
     let outer = Rect::from_center_size(center, Vec2::new(radius * 1.72, radius * 1.38));
     painter.rect_stroke(
         outer,
-        CornerRadius::same(4),
-        Stroke::new(stroke_w, color),
+        CornerRadius::same(3),
+        Stroke::new(1.25, color),
         StrokeKind::Inside,
     );
 
-    // Top handle / latch bar
     let handle = Rect::from_center_size(
         Pos2::new(center.x, outer.top() - radius * 0.12),
         Vec2::new(radius * 0.72, radius * 0.24),
@@ -150,25 +141,24 @@ pub fn draw_nutrition_crate_icon(
     painter.rect_stroke(
         handle,
         CornerRadius::same(2),
-        Stroke::new(stroke_w * 0.85, color),
+        Stroke::new(1.25, color),
         StrokeKind::Inside,
     );
 
-    // Central cross emblem inside crate
     let cross_arm = radius * 0.34;
     painter.line_segment(
         [
             Pos2::new(center.x - cross_arm, center.y),
             Pos2::new(center.x + cross_arm, center.y),
         ],
-        Stroke::new(stroke_w, color),
+        Stroke::new(1.25, color),
     );
     painter.line_segment(
         [
             Pos2::new(center.x, center.y - cross_arm),
             Pos2::new(center.x, center.y + cross_arm),
         ],
-        Stroke::new(stroke_w, color),
+        Stroke::new(1.25, color),
     );
 }
 
@@ -179,7 +169,6 @@ pub fn draw_comms_icon(
     color: Color32,
     online: bool,
 ) {
-    let stroke_w = (radius * 0.13).clamp(1.8, 3.5);
     let bar_count = 4;
     let total_w = radius * 1.6;
     let step_w = total_w / bar_count as f32;
@@ -193,12 +182,12 @@ pub fn draw_comms_icon(
         let x = start_x + i as f32 * step_w;
         let rect = egui::Rect::from_min_max(Pos2::new(x, base_y - h), Pos2::new(x + bar_w, base_y));
         if online || i == 0 {
-            painter.rect_filled(rect, 1.5, color);
+            painter.rect_filled(rect, 1.0, color);
         } else {
             painter.rect_stroke(
                 rect,
-                1.5,
-                Stroke::new(stroke_w * 0.8, color),
+                1.0,
+                Stroke::new(1.25, TEXT_SECONDARY),
                 egui::StrokeKind::Inside,
             );
         }

@@ -4,6 +4,7 @@ pub mod db;
 pub mod icons;
 pub mod net;
 pub mod sim;
+pub mod theme;
 pub mod ui;
 pub mod ui_components;
 
